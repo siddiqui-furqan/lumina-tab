@@ -1,0 +1,12 @@
+.DS_Store
+*.zip
+node_modules/
+.claude/settings.local.json
+.claude/
+dist/
+*.log
+
+# temporary build and test files (not part of the extension)
+assets/icon-check.txt
+assets/logo*.html
+assets/logo512.png
