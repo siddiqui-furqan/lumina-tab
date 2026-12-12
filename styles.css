@@ -143,7 +143,9 @@ body.clock-mini .time { translate: none; }
   margin-bottom: .2vh;
 }
 /* Show seconds: smaller than the hours and minutes, on the same baseline (inline spans). */
-.clock .clock-sec { font-size: .36em; font-variant-numeric: tabular-nums; margin-left: .04em; }
+/* The seconds get a fixed box (two digits plus the colon are reserved), so the digits changing never
+   move the hours and minutes or re-centre the clock. Oswald may lack tabular figures, so the box does this. */
+.clock .clock-sec { display: inline-block; box-sizing: content-box; width: 3ch; text-align: left; font-size: .36em; font-variant-numeric: tabular-nums; margin-left: .04em; white-space: pre; }
 .clock .clock-hm { font-variant-numeric: tabular-nums; }
 .clock {
   font-family: Oswald, 'Bebas Neue', Impact, sans-serif;
