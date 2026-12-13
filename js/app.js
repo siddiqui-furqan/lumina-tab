@@ -17,6 +17,8 @@ import { loadGoogleAccounts } from './google-widget.js';
 import { checkForUpdate, checkUpdateStatus, fetchReleases, dismissUpdate, currentVersion, REPO, REPO_URL, RELEASES_URL } from './updates.js';
 import { pictureColors, clockFillFor, swatchBg, BASE_SWATCHES } from './palette.js';
 import { iconGridPanel, iconSvg as libIconSvg } from './icon-library.js';
+import { createBackupArchive, parseBackupFile, applyBackupPlan } from './backup.js';
+import { BUILTIN_PRESETS, createCustomPreset, applyPreset, renameCustomPreset, deleteCustomPreset } from './presets.js';
 
 // Built-in Notes app: a tile like any other, opening the notes overlay (newtab.html#notes).
 const NOTES_URL = new URL('newtab.html#notes', location.href).href;
@@ -189,6 +191,7 @@ function normalize(st) {
     if (st.shared.showWatch === undefined) st.shared.showWatch = st.settings.watchOn !== false;
   }
   st.notesAdded = true;
+  if (!Array.isArray(st.presets)) st.presets = [];
   // Older versions had one wallpaper for everything.
   const legacyWall = st.settings.wallpaper;
   for (const p of st.profiles) if (!p.wallpaper) p.wallpaper = legacyWall || 'builtin';
@@ -1779,6 +1782,39 @@ function notesPopItem() {
 function renderWidgetCards() {
   const box = $('#widgetCards');
   box.innerHTML = '';
+  let strip = $('#widgetPresetStrip');
+  if (!strip) {
+    strip = document.createElement('div');
+    strip.id = 'widgetPresetStrip';
+    strip.className = 'as-preset-strip';
+    box.before(strip);
+  }
+  strip.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'as-preset-head';
+  head.innerHTML = '<span class="as-title">Presets</span>';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn sm ghost';
+  saveBtn.textContent = 'Save current';
+  saveBtn.addEventListener('click', () => saveCurrentPreset());
+  head.append(saveBtn);
+  const pills = document.createElement('div');
+  pills.className = 'as-preset-pills';
+  for (const p of [...BUILTIN_PRESETS, ...(state.presets || [])]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'as-preset-pill';
+    b.textContent = p.name;
+    b.title = p.builtIn ? `${p.description || p.name} (Built-in)` : `Custom preset (${(p.widgets || []).length} widgets)`;
+    b.addEventListener('click', async () => {
+      addSheet.close();
+      await applyWidgetPreset(p);
+    });
+    pills.append(b);
+  }
+  strip.append(head, pills);
+
   for (const [type, t] of Object.entries(WIDGET_TYPES)) {
     const card = document.createElement('button');
     card.type = 'button';
@@ -2014,11 +2050,15 @@ const SETTINGS = [
     id: 'widgets',
     title: 'Widgets',
     icon: ICON.widgets,
-    advanced: true,
-    summary: () => (state.settings.widgetsFree ? 'Move freely' : 'Snap to grid'),
+    summary: () => `${(setup().widgets || []).length} active · ${state.settings.widgetsFree ? 'Move freely' : 'Snap to grid'}`,
     items: [
       {
-        type: 'toggle', key: 'widgetsFree', label: 'Move widgets freely',
+        type: 'custom',
+        render: (el) => { el.classList.add('preset-row'); el.innerHTML = '<div class="preset-box" id="presetBox"></div>'; renderPresetBox(el.querySelector('#presetBox')); },
+        refresh: (el) => renderPresetBox(el.querySelector('#presetBox')),
+      },
+      {
+        type: 'toggle', key: 'widgetsFree', label: 'Move widgets freely', advanced: true,
         hint: () => (state.settings.widgetsFree ? 'Widgets stay exactly where you drop them' : 'Widgets snap to an invisible grid that shows while you move them'),
         onChange: () => widgets.render(),
       },
@@ -2116,13 +2156,13 @@ const SETTINGS = [
     title: 'Backup',
     icon: ICON.data,
     advanced: true,
-    summary: () => 'Save or restore your apps and settings',
+    summary: () => 'Export or restore apps, widgets, notes and wallpapers',
     items: [
       {
-        type: 'buttons', label: 'Backup file', hint: 'Apps, modes and settings (not wallpapers)',
+        type: 'buttons', label: 'Backup archive', hint: 'Apps, modes, widgets, notes, presets, settings and wallpapers (.zip)',
         buttons: [
           { label: 'Export', onClick: exportBackup },
-          { label: 'Import', file: true, accept: 'application/json', onFile: importBackup },
+          { label: 'Import', file: true, accept: '.zip,application/zip,application/json', onFile: importBackup },
         ],
       },
       {
@@ -2262,24 +2302,20 @@ async function resetClock() {
   save(); widgets.reset(); settingsUI.refresh();
 }
 
-async function exportBackup() {
-  const all = await store.getAll();
-  for (const k of Object.keys(all)) if (/^(pinterest|gitlab|jira|gacc|upd):/.test(k) || k === POP_KEY) delete all[k]; // sign-in and caches stay on this computer
-  // The Events widget's calendar link is a secret address (anyone with it can read the calendar):
-  // it stays on this computer too. After a restore, the widget asks to connect again.
-  for (const w of all.state?.shared?.widgets || []) {
-    if (w.type === 'agenda' && w.data?.url) { w.data = { ...w.data }; delete w.data.url; }
+async function exportBackup(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const { blob } = await createBackupArchive({ store, listWallpapers, appVersion: appVersion || '1.0.0' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `lumina-tab-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (err) {
+    uiAlert({ title: 'Could not export backup', message: err?.message || 'An unexpected error occurred while creating the backup archive.' });
+  } finally {
+    if (btn) btn.disabled = false;
   }
-  for (const p of all.state?.profiles || []) {
-    for (const w of p.widgets || []) if (w.type === 'agenda' && w.data?.url) { w.data = { ...w.data }; delete w.data.url; }
-  }
-  // The key "betterTab" is the backup format's version marker. It stays so older backups still import.
-  const blob = new Blob([JSON.stringify({ betterTab: 1, ...all }, null, 1)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'lumina-tab-backup.json';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 async function resetEverything() {
   if (!(await uiConfirm({
@@ -2296,15 +2332,46 @@ async function resetEverything() {
   location.reload();
 }
 async function importBackup(file) {
+  let plan;
   try {
-    const data = JSON.parse(await file.text());
-    if (!data.state?.profiles) throw new Error();
-    // keep only real saved data: the main state and prefixed keys like icon:, watch:, wx:
-    for (const k of Object.keys(data)) if (k !== 'state' && !k.includes(':')) delete data[k];
-    await store.set(data);
+    plan = await parseBackupFile(file);
+  } catch (err) {
+    uiAlert({ title: 'Can’t import this backup', message: err?.message || 'That file isn’t a valid Lumina Tab backup.' });
+    return;
+  }
+
+  const s = plan.summary;
+  const appTotal = s.splitModes ? s.profileApps : s.sharedApps;
+  const lines = [
+    `• ${s.profiles} mode${s.profiles === 1 ? '' : 's'} (${s.splitModes ? 'separate setups' : 'shared setup'})`,
+    `• ${appTotal} dock app${appTotal === 1 ? '' : 's'}, ${s.widgets} widget${s.widgets === 1 ? '' : 's'}, ${s.presets} custom preset${s.presets === 1 ? '' : 's'}`,
+    `• ${s.notes} note${s.notes === 1 ? '' : 's'}, ${s.customIcons} custom icon${s.customIcons === 1 ? '' : 's'}`,
+    plan.kind === 'zip-v2'
+      ? `• ${s.wallpapers} wallpaper${s.wallpapers === 1 ? '' : 's'} with framing & depth data`
+      : '• Legacy JSON backup (existing wallpapers on this device are kept)',
+    '',
+    'Restoring will replace your current Lumina Tab setup. Connected service logins (Pinterest, GitLab, Jira) stay signed in; Events calendar links must be reconnected.',
+  ];
+
+  const ok = await uiConfirm({
+    title: 'Restore this backup?',
+    message: lines.join('\n'),
+    confirmLabel: 'Restore backup',
+    danger: true,
+  });
+  if (!ok) return;
+
+  clearTimeout(saveTimer);
+  selfWrite = true;
+  try {
+    await applyBackupPlan(plan, { store, listWallpapers, putWallpaper, clearWallpapers });
     location.reload();
-  } catch {
-    uiAlert({ title: 'Can’t import this file', message: 'That file isn’t a backup from this new tab page. Choose a file made with Export.' });
+  } catch (err) {
+    selfWrite = false;
+    uiAlert({
+      title: 'Restore failed — original data kept',
+      message: `${err?.message || 'An error occurred while writing the backup.'} Your previous Lumina Tab setup was restored cleanly.`,
+    });
   }
 }
 
@@ -2324,6 +2391,142 @@ function syncAdvanced() {
   const chip = $('#spMode');
   chip.hidden = !state.settings.splitModes || !modesOn();
   chip.textContent = `${profile().name} mode`;
+}
+
+async function applyWidgetPreset(preset) {
+  try {
+    const res = applyPreset(preset, {
+      setupObj: setup(),
+      settingsObj: state.settings,
+      widgetTypes: WIDGET_TYPES,
+    });
+    applyWidgetsShown();
+    save();
+    widgets.reset();
+    settingsUI.refresh();
+    if (res.skipped.length) {
+      uiAlert({
+        title: 'Preset applied with adjustments',
+        message: `Some unavailable widget types were skipped: ${[...new Set(res.skipped)].join(', ')}.`,
+      });
+    }
+  } catch (err) {
+    uiAlert({ title: 'Could not apply preset', message: err?.message || 'Invalid widget preset.' });
+  }
+}
+
+async function saveCurrentPreset() {
+  const name = await uiPrompt({
+    title: 'Save widget preset',
+    message: 'Save the current widget layout and settings as a reusable preset.',
+    placeholder: 'Preset name',
+    confirmLabel: 'Save preset',
+  });
+  if (!name || !name.trim()) return;
+  try {
+    const preset = createCustomPreset(name, setup().widgets || [], state.settings.widgetsShown !== false);
+    state.presets = [...(state.presets || []), preset];
+    save();
+    settingsUI.refresh();
+    if (addSheet.open) renderWidgetCards();
+  } catch (err) {
+    uiAlert({ title: 'Could not save preset', message: err?.message || 'Please enter a valid preset name.' });
+  }
+}
+
+function renderPresetBox(box) {
+  if (!box) return;
+  box.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'preset-head';
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 's-label';
+  const scope = (modesOn() && state.settings.splitModes) ? `Applies to ${profile().name} mode` : 'Applies to your shared widget setup';
+  titleWrap.innerHTML = `<div class="s-title">Widget presets</div><div class="s-hint">${scope}</div>`;
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn sm primary';
+  saveBtn.textContent = 'Save current';
+  saveBtn.addEventListener('click', () => saveCurrentPreset());
+  head.append(titleWrap, saveBtn);
+  box.append(head);
+
+  const list = document.createElement('div');
+  list.className = 'preset-list';
+  const all = [...BUILTIN_PRESETS, ...(state.presets || [])];
+  for (const p of all) {
+    const row = document.createElement('div');
+    row.className = 'preset-item';
+    const info = document.createElement('div');
+    info.className = 'preset-info';
+    const top = document.createElement('div');
+    top.className = 'preset-name-row';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'preset-name';
+    nameEl.textContent = p.name;
+    const badge = document.createElement('span');
+    badge.className = `preset-badge ${p.builtIn ? 'is-builtin' : 'is-custom'}`;
+    badge.textContent = p.builtIn ? 'Built-in' : 'Custom';
+    top.append(nameEl, badge);
+    const meta = document.createElement('div');
+    meta.className = 'preset-meta';
+    meta.textContent = p.description || `${(p.widgets || []).length} widget${(p.widgets || []).length === 1 ? '' : 's'}`;
+    info.append(top, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'preset-actions';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'btn sm ghost';
+    applyBtn.textContent = 'Apply';
+    applyBtn.addEventListener('click', () => applyWidgetPreset(p));
+    actions.append(applyBtn);
+
+    if (!p.builtIn) {
+      const renBtn = document.createElement('button');
+      renBtn.type = 'button';
+      renBtn.className = 'btn sm ghost';
+      renBtn.textContent = 'Rename';
+      renBtn.addEventListener('click', async () => {
+        const next = await uiPrompt({
+          title: 'Rename preset',
+          value: p.name,
+          placeholder: 'Preset name',
+          confirmLabel: 'Rename',
+        });
+        if (!next || !next.trim()) return;
+        try {
+          renameCustomPreset(state.presets, p.id, next);
+          save();
+          settingsUI.refresh();
+          if (addSheet.open) renderWidgetCards();
+        } catch (err) {
+          uiAlert({ title: 'Could not rename preset', message: err?.message || 'Invalid name.' });
+        }
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn sm danger-ghost';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        const ok = await uiConfirm({
+          title: `Delete “${p.name}”?`,
+          message: 'This removes the saved preset. Widgets currently on your page stay untouched.',
+          confirmLabel: 'Delete preset',
+          danger: true,
+        });
+        if (!ok) return;
+        state.presets = deleteCustomPreset(state.presets, p.id);
+        save();
+        settingsUI.refresh();
+        if (addSheet.open) renderWidgetCards();
+      });
+      actions.append(renBtn, delBtn);
+    }
+    row.append(info, actions);
+    list.append(row);
+  }
+  box.append(list);
 }
 $('#showAdvanced').addEventListener('change', () => {
   state.settings.showAdvanced = $('#showAdvanced').checked;
