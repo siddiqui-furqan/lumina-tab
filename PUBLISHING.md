@@ -1,40 +1,39 @@
-# Publishing Lumina Tab updates
+# Publishing Lumina Tab Releases
 
-Lumina Tab is loaded in Chrome with **Load unpacked**. Chrome does not update an unpacked extension
-from GitHub: pushing commits changes nothing on a computer that already has it installed. Chrome
-only updates itself automatically for extensions from the **Chrome Web Store**, or from a
-self-hosted update manifest with a signed CRX file, which is more maintenance than this project needs.
+Lumina Tab is distributed as an unpacked Manifest V3 Chrome extension. Chrome only auto-updates extensions published on the Chrome Web Store, so unpacked installations notify users of new GitHub Releases and are updated by extracting the new package over the extension folder.
 
-So updates work like this:
+## Repository Configuration
 
-1. The new tab checks your GitHub releases once a day (`js/updates.js`) and shows a notice when a
-   newer version exists, with a link to the release.
-2. You install the new version by replacing the folder, then pressing the reload button on the
-   extension card in `chrome://extensions`.
+The GitHub repository slug is configured in `REPO` in `js/updates.js`:
 
-## Set your repository once
+```js
+export const REPO = 'siddiqui-furqan/lumina-tab';
+```
 
-The repository is set in `REPO` in `js/updates.js`: `siddiqui-furqan/lumina-tab`
-(<https://github.com/siddiqui-furqan/lumina-tab>). It's the only place the repository is named in the
-code, and the release workflow uses the same repository. If you ever move it, change that one line.
+Both the in-app update checker (`https://api.github.com/repos/siddiqui-furqan/lumina-tab/releases?per_page=10`) and the **Settings → About → Releases** links use this constant.
 
-## Publish a new version
+## Release Workflow
 
-1. Change `"version"` in `manifest.json`, for example `1.1.0`.
-2. Commit and push to your repository.
-3. On GitHub, create a release with the tag `v1.1.0` (the same number as the manifest).
-4. The **Release Lumina Tab** workflow (`.github/workflows/release.yml`) checks the tag matches
-   `manifest.json`, builds `LuminaTab-v1.1.0.zip`, and attaches it to the release.
+The **Release Lumina Tab** GitHub Actions workflow (`.github/workflows/release.yml`) runs automatically on:
+- Git tag pushes matching `v*` (for example `v1.0.0`), and
+- GitHub Release publication (`release: [published]`), plus manual `workflow_dispatch` dry runs.
 
-If the tag and manifest version differ, the workflow fails on purpose, so a mismatched release is never published.
+Before publishing, the workflow:
+1. Verifies the release tag matches `version` in `manifest.json`.
+2. Runs `node --check` on every file in `js/*.js`.
+3. Packages all runtime files (`manifest.json`, `newtab.html`, `styles.css`, `engine.html`, `engine.css`, `LICENSE`, `js/`, `assets/`, `vendor/`) into `dist/Lumina-Tab-v<version>.zip`, excluding `.git`, `.github`, `tests`, `node_modules`, and markdown/temp files.
+4. Verifies archive integrity (`unzip -t`) and required root/runtime files for Chrome's **Load unpacked**.
+5. Attaches `Lumina-Tab-v<version>.zip` to the GitHub Release using the built-in `GITHUB_TOKEN`.
 
-## Install an update
+## Steps to Publish a New Version
 
-1. Download `LuminaTab-v1.1.0.zip` from the release and unzip it over your Lumina Tab folder.
-2. Open `chrome://extensions` and press the reload button on Lumina Tab.
+1. Update `"version"` in `manifest.json` (for example `"1.1.0"`).
+2. Commit and push your changes to `main`.
+3. Tag and push (`git tag v1.1.0 && git push origin v1.1.0`), or create a Release in the GitHub UI with tag `v1.1.0`.
+4. Confirm the workflow passes and `Lumina-Tab-v1.1.0.zip` is attached to the release.
 
-Your settings, modes, wallpapers and notes are stored in the browser, so they are kept.
+## Installing an Update
 
-## Secrets
-
-The workflow uses only the built-in `GITHUB_TOKEN`. Nothing private is stored in the repository.
+1. Download `Lumina-Tab-v<version>.zip` from the release notice or [GitHub Releases](https://github.com/siddiqui-furqan/lumina-tab/releases).
+2. Extract it over your existing Lumina Tab directory (`manifest.json` must remain at the folder root).
+3. Open `chrome://extensions` and click **Reload** (`↻`) on Lumina Tab.

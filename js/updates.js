@@ -12,12 +12,13 @@ import { note } from './quiet-errors.js';
 // Currently: siddiqui-furqan/lumina-tab (https://github.com/siddiqui-furqan/lumina-tab).
 // The "Releases" link in Settings → About uses this too.
 // ============================================================================
+export const PRODUCT_NAME = 'Lumina Tab';
 export const REPO = 'siddiqui-furqan/lumina-tab';
 export const REPO_URL = `https://github.com/${REPO}`;
 export const RELEASES_URL = `${REPO_URL}/releases`;
 const REPO_IS_SET = REPO.includes('/') && !REPO.startsWith('YOUR-');
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=10`;
-const KEY = 'upd:last';            // { at, latest, empty } — the last check, so it runs once a day
+const KEY = 'upd:last';            // { at, latest, empty, releases } — the last check, so it runs once a day
 const DISMISSED = 'upd:dismissed'; // the version whose notice you closed
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -27,15 +28,51 @@ export async function currentVersion() {
   try { return (await (await fetch('manifest.json', { cache: 'no-store' })).json()).version; } catch { return '0'; }
 }
 
-const parts = (v) => String(v || '').replace(/^v/i, '').split(/[.-]/).map((n) => parseInt(n, 10) || 0);
-/** > 0 when a is newer than b. "v1" equals "1.0.0". */
-export function compareVersions(a, b) {
-  const x = parts(a), y = parts(b);
-  for (let i = 0; i < Math.max(x.length, y.length, 3); i++) {
-    const d = (x[i] || 0) - (y[i] || 0);
-    if (d) return d;
+const SEMVER_RE = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/i;
+
+/** Parse an optional-v semver string into structured parts, or null when malformed. */
+export function parseSemver(v) {
+  const m = SEMVER_RE.exec(String(v || '').trim());
+  if (!m) return null;
+  const major = parseInt(m[1], 10);
+  const minor = parseInt(m[2] ?? '0', 10);
+  const patch = parseInt(m[3] ?? '0', 10);
+  const pre = m[4] || '';
+  return {
+    major,
+    minor,
+    patch,
+    pre,
+    version: `${major}.${minor}.${patch}${pre ? `-${pre}` : ''}`,
+  };
+}
+
+function cmpPre(a, b) {
+  if (!a && !b) return 0;
+  if (!a) return 1;  // stable > prerelease
+  if (!b) return -1;
+  const x = a.split('.'), y = b.split('.');
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if (x[i] === undefined) return -1;
+    if (y[i] === undefined) return 1;
+    const nx = /^\d+$/.test(x[i]) ? Number(x[i]) : null;
+    const ny = /^\d+$/.test(y[i]) ? Number(y[i]) : null;
+    if (nx != null && ny != null) { if (nx !== ny) return nx - ny; }
+    else if (nx != null) return -1;
+    else if (ny != null) return 1;
+    else if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
   }
   return 0;
+}
+
+/** > 0 when a is newer than b. "v1" equals "1.0.0". Malformed versions compare as 0 (safe fallback). */
+export function compareVersions(a, b) {
+  const x = parseSemver(a), y = parseSemver(b);
+  if (!x || !y) return 0;
+  if (x.major !== y.major) return x.major - y.major;
+  if (x.minor !== y.minor) return x.minor - y.minor;
+  if (x.patch !== y.patch) return x.patch - y.patch;
+  return cmpPre(x.pre, y.pre);
 }
 
 export class UpdateError extends Error {
@@ -47,14 +84,18 @@ export class UpdateError extends Error {
 }
 
 export function parseRelease(j) {
-  const zip = (j.assets || []).find((a) => /\.zip$/i.test(a.name))?.browser_download_url;
+  const sem = parseSemver(j.tag_name);
+  const assets = Array.isArray(j.assets) ? j.assets : [];
+  const luminaZip = assets.find((a) => /lumina.*\.zip$/i.test(a.name || ''))?.browser_download_url;
+  const anyZip = assets.find((a) => /\.zip$/i.test(a.name || ''))?.browser_download_url;
   return {
-    version: String(j.tag_name || '').replace(/^v/i, ''),
+    version: sem ? sem.version : String(j.tag_name || '').replace(/^v/i, '').trim(),
+    validVersion: !!sem,
     title: j.name || j.tag_name || '',
     notes: j.html_url || RELEASES_URL,
-    download: zip || j.html_url || RELEASES_URL,
+    download: luminaZip || anyZip || j.html_url || RELEASES_URL,
     publishedAt: j.published_at || j.created_at || '',
-    prerelease: !!j.prerelease,
+    prerelease: !!j.prerelease || !!sem?.pre,
     at: Date.now(),
   };
 }
@@ -62,6 +103,7 @@ export function parseRelease(j) {
 /**
  * Fetch published releases from GitHub.
  * Distinguishes empty releases (200 OK with []) from HTTP errors and network failures.
+ * Ignores drafts and prereleases/malformed tags when selecting the latest stable version.
  */
 export async function fetchReleases({ fetchImpl = fetch } = {}) {
   if (!REPO_IS_SET) {
@@ -103,7 +145,10 @@ export async function fetchReleases({ fetchImpl = fetch } = {}) {
     throw new UpdateError('GitHub returned an unexpected releases format.', { kind: 'parse', status: r.status });
   }
   const releases = raw.filter((item) => item && !item.draft && item.tag_name).map(parseRelease);
-  const stable = releases.find((item) => !item.prerelease) || null;
+  const stableList = releases
+    .filter((item) => !item.prerelease && item.validVersion)
+    .sort((a, b) => compareVersions(b.version, a.version));
+  const stable = stableList[0] || null;
   return { empty: releases.length === 0, releases, latest: stable };
 }
 
@@ -119,14 +164,14 @@ export async function checkUpdateStatus({ force = false, ignoreDismissed = false
   const got = await store.get([KEY, DISMISSED]);
   let latest = got[KEY]?.latest || null;
   let empty = !!got[KEY]?.empty;
-  let releases = latest ? [latest] : [];
+  let releases = Array.isArray(got[KEY]?.releases) ? got[KEY].releases : (latest ? [latest] : []);
   if (force || !got[KEY] || Date.now() - got[KEY].at > DAY) {
     try {
       const res = await fetchReleases({ fetchImpl });
       latest = res.latest;
       empty = res.empty;
       releases = res.releases;
-      await store.set({ [KEY]: { at: Date.now(), latest, empty } });
+      await store.set({ [KEY]: { at: Date.now(), latest, empty, releases } });
     } catch (e) {
       note('update check failed', e);
       if (force) throw e;
@@ -135,6 +180,9 @@ export async function checkUpdateStatus({ force = false, ignoreDismissed = false
   const mine = await currentVersion();
   if (empty) {
     return { status: 'empty', latest: null, releases, version: mine };
+  }
+  if (!latest?.validVersion && latest?.version && !parseSemver(latest.version)) {
+    return { status: 'current', latest: null, releases, version: mine };
   }
   if (!latest?.version || compareVersions(latest.version, mine) <= 0) {
     return { status: 'current', latest: null, releases, version: mine };

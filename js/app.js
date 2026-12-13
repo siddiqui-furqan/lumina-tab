@@ -14,7 +14,7 @@ import { limitDrag, dropPosition } from './clock-drag.js';
 import { openNotes, NOTES_ICON } from './notes.js';
 import { setClock24 } from './timefmt.js';
 import { loadGoogleAccounts } from './google-widget.js';
-import { checkForUpdate, checkUpdateStatus, fetchReleases, dismissUpdate, currentVersion, REPO, REPO_URL, RELEASES_URL } from './updates.js';
+import { checkForUpdate, checkUpdateStatus, dismissUpdate, currentVersion, PRODUCT_NAME, REPO, REPO_URL, RELEASES_URL } from './updates.js';
 import { pictureColors, clockFillFor, swatchBg, BASE_SWATCHES } from './palette.js';
 import { iconGridPanel, iconSvg as libIconSvg } from './icon-library.js';
 import { createBackupArchive, parseBackupFile, applyBackupPlan } from './backup.js';
@@ -472,7 +472,7 @@ function tick() {
 /* Tab title and icon: the new tab's name in the tab strip. Set in Settings → About → Tab. */
 const TAB_ICON_DEFAULT = 'assets/icon32.png';
 function applyTabIdentity() {
-  const title = (state?.settings?.tabTitle || '').trim() || 'Lumina Tab';
+  const title = (state?.settings?.tabTitle || '').trim() || PRODUCT_NAME;
   if (document.title !== title) document.title = title;
   const icon = state?.settings?.tabIcon || TAB_ICON_DEFAULT;
   let link = document.querySelector('link[rel="icon"]');
@@ -2175,19 +2175,23 @@ const SETTINGS = [
     id: 'about',
     title: 'About',
     icon: ICON.about,
-    summary: () => `${state.settings.tabTitle || 'Lumina Tab'} ${appVersion}${updateFound ? ` · ${updateFound.version} is out` : ''}`,
+    summary: () => `${PRODUCT_NAME}${appVersion ? ` ${appVersion}` : ''}${updateFound ? ` · ${updateFound.version} is out` : ''}`,
     items: [
       {
         type: 'custom', label: 'Tab',
         render: (el) => {
-          el.innerHTML = '<div class="s-label"><div class="s-title">Tab title and icon</div><div class="s-hint">The name and picture shown on this tab in Chrome’s tab strip</div></div><div class="tab-id"><input type="text" class="s-input" id="tabTitleIn" maxlength="28" aria-label="Tab title"><button type="button" class="tab-icon-btn" id="tabIconBtn" title="Change the tab icon" aria-label="Change the tab icon"><img alt="" id="tabIconImg"></button></div>';
+          el.innerHTML = `<div class="s-label"><div class="s-title">Custom tab title and icon</div><div class="s-hint">Overrides only the browser tab strip; ${PRODUCT_NAME} identity stays unchanged</div></div><div class="tab-id"><input type="text" class="s-input" id="tabTitleIn" maxlength="28" placeholder="${PRODUCT_NAME}" aria-label="Custom tab title"><button type="button" class="tab-icon-btn" id="tabIconBtn" title="Change the tab icon" aria-label="Change the tab icon"><img alt="" id="tabIconImg"></button></div>`;
           const inp = el.querySelector('#tabTitleIn');
-          inp.value = state.settings.tabTitle || 'Lumina Tab';
-          inp.addEventListener('change', () => { state.settings.tabTitle = inp.value.trim() || 'Lumina Tab'; save(); applyTabIdentity(); });
+          inp.value = state.settings.tabTitle || '';
+          inp.addEventListener('change', () => { state.settings.tabTitle = inp.value.trim(); save(); applyTabIdentity(); settingsUI.refresh(); });
           el.querySelector('#tabIconBtn').addEventListener('click', (e) => openTabIconPicker(e.currentTarget));
           el.querySelector('#tabIconImg').src = state.settings.tabIcon || TAB_ICON_DEFAULT;
         },
-        refresh(el) { el.querySelector('#tabIconImg').src = state.settings.tabIcon || TAB_ICON_DEFAULT; },
+        refresh(el) {
+          const inp = el.querySelector('#tabTitleIn');
+          if (inp && document.activeElement !== inp) inp.value = state.settings?.tabTitle || '';
+          el.querySelector('#tabIconImg').src = state.settings?.tabIcon || TAB_ICON_DEFAULT;
+        },
       },
       {
         type: 'toggle', key: 'updateCheck', label: 'Tell me about new versions',
@@ -2399,6 +2403,7 @@ async function applyWidgetPreset(preset) {
       setupObj: setup(),
       settingsObj: state.settings,
       widgetTypes: WIDGET_TYPES,
+      gridMetrics: { ...widgets.getGridMetrics(), innerWidth, innerHeight },
     });
     applyWidgetsShown();
     save();
@@ -2424,7 +2429,7 @@ async function saveCurrentPreset() {
   });
   if (!name || !name.trim()) return;
   try {
-    const preset = createCustomPreset(name, setup().widgets || [], state.settings.widgetsShown !== false);
+    const preset = createCustomPreset(name, setup().widgets || [], state.settings.widgetsShown !== false, widgets.getGridMetrics());
     state.presets = [...(state.presets || []), preset];
     save();
     settingsUI.refresh();
@@ -2695,17 +2700,69 @@ function applyClockTop(v = currentClockTop()) {
 addEventListener('resize', () => applyClockTop());
 const wallBg = $('#wallBg'), wallFg = $('#wallFg');
 let shownWall = null;
-let wallUrls = [];
+let wallTurn = 0;
+const WALL_CACHE_MAX = 5;
+const wallCache = new Map(); // id -> { rec, bgUrl, fgUrl, lightTop, lightBottom, palette }
+const pendingRevoke = new Set();
 
-const loadImg = (el, src) => new Promise((resolve) => {
-  el.onload = () => resolve(); el.onerror = () => resolve();
-  el.src = src;
-});
+function touchWallCache(id, entry) {
+  if (wallCache.has(id)) wallCache.delete(id);
+  wallCache.set(id, entry);
+  while (wallCache.size > WALL_CACHE_MAX) {
+    const [oldId, old] = wallCache.entries().next().value;
+    wallCache.delete(oldId);
+    if (oldId !== shownWall) {
+      if (old.bgUrl) pendingRevoke.add(old.bgUrl);
+      if (old.fgUrl) pendingRevoke.add(old.fgUrl);
+    }
+  }
+}
+
+function flushPendingRevokes(activeUrls = []) {
+  const keep = new Set(activeUrls.filter(Boolean));
+  for (const entry of wallCache.values()) {
+    if (entry.bgUrl) keep.add(entry.bgUrl);
+    if (entry.fgUrl) keep.add(entry.fgUrl);
+  }
+  for (const url of pendingRevoke) {
+    if (!keep.has(url)) {
+      URL.revokeObjectURL(url);
+      pendingRevoke.delete(url);
+    }
+  }
+}
+
+async function loadImg(el, src) {
+  if (!src) return false;
+  if (el.getAttribute('src') === src && el.complete && el.naturalWidth > 0) {
+    await el.decode().catch(() => {});
+    return true;
+  }
+  const loaded = await new Promise((resolve) => {
+    el.onload = () => resolve(true);
+    el.onerror = () => resolve(false);
+    el.src = src;
+  });
+  if (!loaded) return false;
+  await el.decode().catch(() => {});
+  return true;
+}
+
+const idleWork = (fn) => (typeof requestIdleCallback === 'function'
+  ? requestIdleCallback(fn, { timeout: 200 })
+  : setTimeout(fn, 32));
 
 // Text that sits right on the wallpaper (date, clock, "Keep watching") turns dark when the
 // picture behind it is light, so it stays readable on a white or pale wallpaper.
-function readWallBrightness() {
+function readWallBrightness(id = shownWall) {
   try {
+    const cached = id ? wallCache.get(id) : null;
+    if (cached && cached.lightTop !== undefined) {
+      document.body.classList.toggle('wall-light-top', cached.lightTop);
+      document.body.classList.toggle('wall-light-bottom', cached.lightBottom);
+      applyClockColor();
+      return;
+    }
     const W = 96, H = Math.max(24, Math.round(96 * innerHeight / innerWidth));
     const c = document.createElement('canvas');
     c.width = W; c.height = H;
@@ -2722,8 +2779,11 @@ function readWallBrightness() {
       for (let i = 0; i < d.length; i += 4) sum += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
       return sum / (d.length / 4);
     };
-    document.body.classList.toggle('wall-light-top', band(0.05, 0.55) > 0.68);   // date and clock
-    document.body.classList.toggle('wall-light-bottom', band(0.62, 0.86) > 0.68); // Keep watching label
+    const lightTop = band(0.05, 0.55) > 0.68;
+    const lightBottom = band(0.62, 0.86) > 0.68;
+    if (cached) { cached.lightTop = lightTop; cached.lightBottom = lightBottom; }
+    document.body.classList.toggle('wall-light-top', lightTop);   // date and clock
+    document.body.classList.toggle('wall-light-bottom', lightBottom); // Keep watching label
     applyClockColor();
   } catch { /* a picture we can't read: keep the usual white text */ }
 }
@@ -2731,8 +2791,14 @@ function readWallBrightness() {
 // Picked by how much of the picture they cover (more vivid counts more), kept apart from each
 // other, and lifted to a readable brightness.
 let wallPalette = [];
-function readWallPalette() {
-  wallPalette = pictureColors(wallBg);
+function readWallPalette(id = shownWall) {
+  const cached = id ? wallCache.get(id) : null;
+  if (cached?.palette) {
+    wallPalette = cached.palette;
+  } else {
+    wallPalette = pictureColors(wallBg);
+    if (cached) cached.palette = wallPalette;
+  }
   applyClockColor();
   if (sdlg.open) settingsUI.refresh();
 }
@@ -2851,54 +2917,109 @@ function replayClockEntrance() {
 
 // onShow runs as soon as the new picture starts showing; the promise settles once the blend is done.
 // rise: wallpaper choice only. The clock keeps its old look until the crossfade, then rises in.
+function waitGhostTransition(ghosts) {
+  if (!ghosts.length || matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallback);
+      for (const g of ghosts) g.removeEventListener('transitionend', onEnd);
+      resolve();
+    };
+    const onEnd = (e) => { if (e.propertyName === 'opacity') done(); };
+    for (const g of ghosts) g.addEventListener('transitionend', onEnd);
+    const fallback = setTimeout(done, 1250);
+  });
+}
+
 async function applyWallpaper(onShow, { rise = false } = {}) {
+  const turn = ++wallTurn;
   let id = profile().wallpaper || 'builtin';
-  let pick = BUILTINS[id] || BUILTINS.builtin, urls = [];
+  let pick = BUILTINS[id] || BUILTINS.builtin;
   let rec = null;
+  let cached = wallCache.get(id);
+
   if (!BUILTINS[id]) {
-    try {
-      const w = await getWallpaper(id);
-      if (w?.bg) {
-        rec = w;
-        const bg = URL.createObjectURL(w.bg);
-        const fg = w.fg ? URL.createObjectURL(w.fg) : null;
-        urls = [bg, fg].filter(Boolean);
-        pick = { bg, fg };
-        applyFraming(w.framing);
-      } else { id = 'builtin'; pick = BUILTINS.builtin; }
-    } catch { id = 'builtin'; pick = BUILTINS.builtin; }
+    if (cached?.rec) {
+      rec = cached.rec;
+      pick = { bg: cached.bgUrl, fg: cached.fgUrl };
+      touchWallCache(id, cached);
+      applyFraming(rec.framing);
+    } else {
+      try {
+        const w = await getWallpaper(id);
+        if (turn !== wallTurn) return;
+        if (w?.bg) {
+          rec = w;
+          const bgUrl = URL.createObjectURL(w.bg);
+          const fgUrl = w.fg ? URL.createObjectURL(w.fg) : null;
+          cached = { rec: w, bgUrl, fgUrl };
+          touchWallCache(id, cached);
+          pick = { bg: bgUrl, fg: fgUrl };
+          applyFraming(w.framing);
+        } else { id = 'builtin'; pick = BUILTINS.builtin; }
+      } catch { id = 'builtin'; pick = BUILTINS.builtin; }
+    }
+  } else {
+    if (!cached) { cached = { rec: null, bgUrl: null, fgUrl: null }; touchWallCache(id, cached); }
+    else touchWallCache(id, cached);
   }
   if (!rec) applyFraming(null); // built-in pictures use their own framing, never a photo's
   currentWallRec = rec;
   if (!rise) tuneUnsavedWallClock();
-  if (id === shownWall) { urls.forEach(URL.revokeObjectURL); applyClockTop(); onShow?.(); return; }
+  if (id === shownWall) { applyClockTop(); onShow?.(); return; }
+
   const first = shownWall === null;
   shownWall = id;
+  document.querySelectorAll('.wall-ghost').forEach((g) => g.remove());
+
   // A copy of the old picture stays on top while the new one loads underneath, then fades away.
   const ghosts = first ? [] : [wallBg, wallFg].filter((el) => !el.classList.contains('none')).map((el) => {
     const g = el.cloneNode();
     g.removeAttribute('id');
+    g.classList.add('wall-ghost');
     el.after(g);
     return g;
   });
   await Promise.all(ghosts.map((g) => g.decode().catch(() => {})));
+  if (turn !== wallTurn) { ghosts.forEach((g) => g.remove()); return; }
+
   wallFg.classList.remove('ready');
   const fgSrc = pick.fg || (pick.mask ? pick.bg : null);
   wallFg.style.webkitMaskImage = wallFg.style.maskImage = pick.mask ? `url("${pick.mask}")` : '';
-  await Promise.all([
+  const [bgOk] = await Promise.all([
     loadImg(wallBg, pick.bg),
-    fgSrc ? loadImg(wallFg, fgSrc) : Promise.resolve(),
+    fgSrc ? loadImg(wallFg, fgSrc) : Promise.resolve(true),
   ]);
+  if (!bgOk && id !== 'builtin') {
+    // Graceful fallback if custom wallpaper image failed to decode
+    id = 'builtin';
+    shownWall = id;
+    pick = BUILTINS.builtin;
+    applyFraming(null);
+    await loadImg(wallBg, pick.bg);
+  }
+  if (turn !== wallTurn) { ghosts.forEach((g) => g.remove()); return; }
+
   wallFg.classList.toggle('none', !fgSrc);
-  if (!rise) {
-    readWallBrightness();
-    readWallPalette();
-    applyClockTop();
+  const analyzeWall = () => {
+    if (turn !== wallTurn) return;
+    readWallBrightness(id);
+    readWallPalette(id);
     if (sdlg.open) settingsUI.refresh();
+  };
+
+  if (!rise) {
+    applyClockTop();
+    if (cached?.lightTop !== undefined && cached?.palette) analyzeWall();
+    else idleWork(analyzeWall);
     onShow?.();
     showClockFirst(); // first load only: the clock appears now, in its place
   }
   requestAnimationFrame(() => {
+    if (turn !== wallTurn) return;
     if (rise) {
       replayClockEntrance();
       save();
@@ -2907,10 +3028,10 @@ async function applyWallpaper(onShow, { rise = false } = {}) {
     wallBg.classList.add('ready'); wallFg.classList.add('ready');
     ghosts.forEach((g) => g.classList.remove('ready'));
   });
-  await wait(first ? 0 : 1100);
+  await waitGhostTransition(ghosts);
+  if (turn !== wallTurn) return;
   ghosts.forEach((g) => g.remove());
-  wallUrls.forEach(URL.revokeObjectURL);
-  wallUrls = urls;
+  flushPendingRevokes([wallBg.src, wallFg.src]);
 }
 
 /* Photo framing: where the picture sits in the window and how far it's zoomed. Saved with the photo.
@@ -2961,6 +3082,12 @@ async function renderWallGrid() {
         e.stopPropagation();
         if (!(await uiConfirm({ title: `Delete “${it.name}”?`, message: 'Modes using it switch back to Mountains.', confirmLabel: 'Delete wallpaper', danger: true }))) return;
         await deleteWallpaper(it.id);
+        const oldEntry = wallCache.get(it.id);
+        if (oldEntry) {
+          wallCache.delete(it.id);
+          if (oldEntry.bgUrl) pendingRevoke.add(oldEntry.bgUrl);
+          if (oldEntry.fgUrl) pendingRevoke.add(oldEntry.fgUrl);
+        }
         for (const p of state.profiles) if (p.wallpaper === it.id) {
           if (p.wallClocks) delete p.wallClocks[it.id];
           p.wallpaper = 'builtin';
@@ -3058,31 +3185,40 @@ function openFraming(rec) {
   view.append(img);
   const zoom = Object.assign(document.createElement('input'), { type: 'range', min: 100, max: 300, step: 1, value: 100, className: 'frame-zoom' });
   zoom.setAttribute('aria-label', 'Zoom');
-  const fr = { x: 50, y: 50, zoom: 100 };
-  const paint = () => {
+  const fr = { x: rec.framing?.x ?? 50, y: rec.framing?.y ?? 50, zoom: rec.framing?.zoom ?? 100 };
+  zoom.value = String(fr.zoom);
+  let frameRaf = 0;
+  const paintNow = () => {
+    frameRaf = 0;
     img.style.objectPosition = `${fr.x}% ${fr.y}%`;
     img.style.transform = `scale(${fr.zoom / 100})`;
     img.style.transformOrigin = `${fr.x}% ${fr.y}%`;
   };
+  const schedulePaint = () => { if (!frameRaf) frameRaf = requestAnimationFrame(paintNow); };
   let drag = null;
-  view.addEventListener('pointerdown', (e) => { drag = { id: e.pointerId, x: e.clientX, y: e.clientY, fx: fr.x, fy: fr.y }; view.setPointerCapture(e.pointerId); });
+  view.addEventListener('pointerdown', (e) => {
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, fx: fr.x, fy: fr.y, rect: view.getBoundingClientRect() };
+    view.setPointerCapture(e.pointerId);
+  });
   view.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    const r = view.getBoundingClientRect();
+    const r = drag.rect;
     fr.x = Math.max(0, Math.min(100, drag.fx - ((e.clientX - drag.x) / r.width) * 100 / (fr.zoom / 100)));
     fr.y = Math.max(0, Math.min(100, drag.fy - ((e.clientY - drag.y) / r.height) * 100 / (fr.zoom / 100)));
-    paint();
+    schedulePaint();
   });
   const end = () => { drag = null; };
   view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
-  zoom.addEventListener('input', () => { fr.zoom = +zoom.value; paint(); });
+  zoom.addEventListener('input', () => { fr.zoom = +zoom.value; schedulePaint(); });
   const actions = document.createElement('div');
   actions.className = 'frame-actions';
   const done = document.createElement('button'); done.type = 'button'; done.className = 'btn primary sm'; done.textContent = 'Save framing';
   const skip = document.createElement('button'); skip.type = 'button'; skip.className = 'btn ghost sm'; skip.textContent = 'Keep as is';
-  const close = () => { URL.revokeObjectURL(img.src); scrim.remove(); };
+  const close = () => { cancelAnimationFrame(frameRaf); URL.revokeObjectURL(img.src); scrim.remove(); };
   done.addEventListener('click', async () => {
     rec.framing = { ...fr };
+    const cached = wallCache.get(rec.id);
+    if (cached) cached.rec = rec;
     await putWallpaper(rec);
     applyFraming(rec.framing);
     close();
@@ -3092,7 +3228,7 @@ function openFraming(rec) {
   box.append(view, actions);
   scrim.append(box);
   document.body.append(scrim);
-  paint();
+  paintNow();
 }
 
 // A plain photo wallpaper: no cut-out, so the clock sits in front of it.
@@ -3510,10 +3646,15 @@ function applySearchOn() {
 
 const widgetLayer = $('#widgetLayer');
 // Edge stacks stop just above the bar and the Keep watching cards.
+let boundsRaf = 0;
 function updateWidgetBounds() {
-  const top = dockStack.getBoundingClientRect().top;
-  widgetLayer.style.setProperty('--w-bottom', Math.max(120, innerHeight - top + 14) + 'px');
-  if (state) widgets.render(); // the grid ends just above the bar
+  if (boundsRaf) return;
+  boundsRaf = requestAnimationFrame(() => {
+    boundsRaf = 0;
+    const top = dockStack.getBoundingClientRect().top;
+    widgetLayer.style.setProperty('--w-bottom', Math.max(120, innerHeight - top + 14) + 'px');
+    if (state) widgets.render(); // the grid ends just above the bar
+  });
 }
 addEventListener('resize', updateWidgetBounds);
 new ResizeObserver(updateWidgetBounds).observe(dockStack);
@@ -3583,7 +3724,7 @@ async function addGoogleFolder() {
 /* ---------- "A new version is out" + Releases (js/updates.js) ---------- */
 let appVersion = '', updateFound = null, updateHint = 'Checks for a new version once a day';
 let releasesState = { status: 'idle', releases: [], error: '' };
-currentVersion().then((v) => { appVersion = v; });
+currentVersion().then((v) => { appVersion = v; if (sdlg.open) settingsUI.refresh(); });
 
 function formatUpdateError(err) {
   if (err?.kind === 'config' || err?.kind === 'rate-limit' || err?.kind === 'http' || err?.kind === 'parse') {
@@ -3603,14 +3744,14 @@ async function runUpdateCheck(btn) {
       : { status: 'ready', releases: res.releases, error: '' };
     if (res.status === 'update') {
       updateFound = res.latest;
-      updateHint = `Lumina Tab ${res.latest.version} is out (you have ${res.version || appVersion})`;
+      updateHint = `${PRODUCT_NAME} ${res.latest.version} is out (you have ${res.version || appVersion})`;
       showUpdate({ again: true });
     } else if (res.status === 'empty') {
       updateFound = null;
-      updateHint = `No published releases yet on GitHub (current version ${res.version || appVersion})`;
+      updateHint = `No published releases yet on GitHub (installed ${PRODUCT_NAME} ${res.version || appVersion})`;
     } else {
       updateFound = null;
-      updateHint = `You’re up to date (${res.version || appVersion})`;
+      updateHint = `You’re up to date (${PRODUCT_NAME} ${res.version || appVersion})`;
     }
   } catch (err) {
     updateHint = formatUpdateError(err);
@@ -3626,11 +3767,21 @@ async function runUpdateCheck(btn) {
 async function loadReleases({ force = false } = {}) {
   if (releasesState.status === 'loading') return;
   if (!force && releasesState.status === 'ready') return;
+  if (!force) {
+    const cached = (await store.get('upd:last').catch(() => ({})))['upd:last'];
+    if (cached && Array.isArray(cached.releases) && Date.now() - (cached.at || 0) <= 86400000) {
+      releasesState = cached.empty
+        ? { status: 'empty', releases: [], error: '' }
+        : { status: 'ready', releases: cached.releases, error: '' };
+      settingsUI.refresh();
+      return;
+    }
+  }
   releasesState = { status: 'loading', releases: [], error: '' };
   settingsUI.refresh();
   try {
-    const res = await fetchReleases();
-    releasesState = res.empty
+    const res = await checkUpdateStatus({ force: true, ignoreDismissed: true });
+    releasesState = res.status === 'empty'
       ? { status: 'empty', releases: [], error: '' }
       : { status: 'ready', releases: res.releases, error: '' };
   } catch (err) {
@@ -3685,25 +3836,37 @@ function renderReleasesBox(box) {
   if (releasesState.status === 'empty' || !releasesState.releases.length) {
     const p = document.createElement('p');
     p.className = 'rel-msg';
-    p.textContent = 'No releases have been published yet for Lumina Tab.';
+    p.textContent = `No releases have been published yet for ${PRODUCT_NAME}.`;
     box.append(p);
     return;
   }
   const list = document.createElement('div');
   list.className = 'rel-list';
   for (const rel of releasesState.releases.slice(0, 5)) {
-    const item = document.createElement('a');
+    const item = document.createElement('div');
     item.className = 'rel-item';
-    item.href = rel.notes;
-    item.target = '_blank';
-    item.rel = 'noopener noreferrer';
-    const ver = document.createElement('strong');
+    const notes = document.createElement('a');
+    notes.className = 'rel-name';
+    notes.href = rel.notes;
+    notes.target = '_blank';
+    notes.rel = 'noopener noreferrer';
     const vLabel = `v${rel.version}`;
-    ver.textContent = rel.title && rel.title !== vLabel && rel.title !== rel.version ? `${vLabel} · ${rel.title}` : vLabel;
-    const meta = document.createElement('span');
-    meta.className = 'rel-meta';
-    meta.textContent = rel.publishedAt ? new Date(rel.publishedAt).toLocaleDateString() : 'Release notes';
-    item.append(ver, meta);
+    notes.textContent = rel.title && rel.title !== vLabel && rel.title !== rel.version ? `${vLabel} · ${rel.title}` : vLabel;
+    const right = document.createElement('span');
+    right.className = 'rel-meta';
+    const dateTxt = rel.publishedAt ? new Date(rel.publishedAt).toLocaleDateString() : 'Release';
+    if (rel.download && rel.download !== rel.notes) {
+      const dl = document.createElement('a');
+      dl.className = 'rel-link';
+      dl.href = rel.download;
+      dl.target = '_blank';
+      dl.rel = 'noopener noreferrer';
+      dl.textContent = 'Download ZIP';
+      right.append(dl, document.createTextNode(` · ${dateTxt}`));
+    } else {
+      right.textContent = dateTxt;
+    }
+    item.append(notes, right);
     list.append(item);
   }
   box.append(list);
@@ -3715,7 +3878,7 @@ function hideUpdate() {
   setTimeout(() => el.remove(), 300);
 }
 const X_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>';
-const NOTE_SUB = 'Download it, unzip it over your Lumina Tab folder, then press ↻ on the extensions page. Your settings, notes and wallpapers stay.';
+const NOTE_SUB = `Download it, unzip it over your ${PRODUCT_NAME} folder, then press ↻ on the extensions page. Your settings, notes and wallpapers stay.`;
 
 /** The update card: Lumina Tab's icon and the new version, with a link to download it. */
 async function showUpdate({ again = false } = {}) {
@@ -3737,7 +3900,7 @@ async function showUpdate({ again = false } = {}) {
     <p class="upd-sub"></p>
     <div class="upd-bar" hidden><span></span></div>
     <div class="upd-btns"><a class="upd-btn" target="_blank" rel="noopener" data-k="notes">What’s new</a><a class="upd-btn primary" target="_blank" rel="noopener" data-k="dl">Download</a></div>`;
-  el.querySelector('.upd-title').textContent = `Lumina Tab ${rel.version}`;
+  el.querySelector('.upd-title').textContent = `${PRODUCT_NAME} ${rel.version}`;
   el.querySelector('.upd-ver').textContent = appVersion ? `You have ${appVersion}` : '';
   el.querySelector('.upd-sub').textContent = NOTE_SUB;
   el.querySelector('[data-k="notes"]').href = rel.notes;

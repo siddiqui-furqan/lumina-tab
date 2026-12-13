@@ -401,6 +401,9 @@ function folderPopover(item, ctx) {
 }
 
 function paint(root, w, items, ctx) {
+  const sig = `${w.size}|${w.data?.sort || ''}|${w.data?.cols || ''}|${ctx.openKey || ''}|${items.map((i) => `${i.key}:${i.title}:${i.state}:${i.count}`).join(',')}`;
+  if (root._bxSig === sig) return;
+  root._bxSig = sig;
   root.className = 'bx-root ' + frameClasses(w, ctx.folderMode); // keep bx-root: it sets the full height
   root.textContent = '';
   if (!items.length) {
@@ -462,15 +465,21 @@ function ensureListening() {
   if (listening || !hasApi()) return;
   listening = true;
   let timer = null;
-  const refresh = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      for (const [body, fn] of live) {
-        if (!body.isConnected) live.delete(body);
-        else fn();
-      }
-    }, 120);
+  let dirty = false;
+  const runLive = () => {
+    for (const [body, fn] of live) {
+      if (!body.isConnected) live.delete(body);
+      else fn();
+    }
   };
+  const refresh = () => {
+    if (document.hidden) { dirty = true; return; }
+    clearTimeout(timer);
+    timer = setTimeout(runLive, 120);
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && dirty) { dirty = false; runLive(); }
+  });
   // Open-state marks depend on tabs joining or leaving groups, group names and colours, and the active tab.
   // Loading and favicon updates are ignored (onUpdated fires for them constantly).
   chrome.tabs.onCreated.addListener(refresh);

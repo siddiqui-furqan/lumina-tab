@@ -1,10 +1,12 @@
 // Widget Preset System: built-in arrangements and user-created presets.
-// Saves and restores widget selections, visibility, grid/free positions, sizes, themes, and configurations
-// while respecting shared vs separate setups and leaving dock apps, wallpapers, clocks, and auth untouched.
+// Uses live grid dimensions at application time to pack widgets naturally from the top-left
+// without overlapping, clipping outside valid bounds, or depending on hardcoded pixel coordinates.
 
 const uid = () => Math.random().toString(36).slice(2, 10);
-
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+
+const SIZE_CELLS = { '2x2': [2, 2], '2x4': [2, 4], '4x2': [4, 2], '4x4': [4, 4], '6x4': [4, 4] };
+const ALL_SIZES = ['2x2', '2x4', '4x2', '4x4', 'full'];
 
 export const BUILTIN_PRESETS = [
   {
@@ -14,8 +16,8 @@ export const BUILTIN_PRESETS = [
     description: 'Sticky note and quick checklist',
     widgetsShown: true,
     widgets: [
-      { type: 'capture', size: '2x2', gx: 0, gy: 0, x: 0.02, y: 0.14, bg: 'glass', showName: false },
-      { type: 'todo', size: '2x2', gx: 12, gy: 0, x: 0.82, y: 0.14, bg: 'glass', showName: true },
+      { type: 'capture', size: '2x2', bg: 'glass', showName: false },
+      { type: 'todo', size: '2x2', bg: 'glass', showName: true },
     ],
   },
   {
@@ -25,9 +27,9 @@ export const BUILTIN_PRESETS = [
     description: 'Pomodoro timer, task list, and scratchpad',
     widgetsShown: true,
     widgets: [
-      { type: 'pomodoro', size: '2x2', gx: 0, gy: 0, x: 0.02, y: 0.14, bg: 'dark', showName: false },
-      { type: 'todo', size: '2x4', gx: 0, gy: 2, x: 0.02, y: 0.42, bg: 'glass', showName: true },
-      { type: 'capture', size: '2x2', gx: 12, gy: 0, x: 0.82, y: 0.14, bg: 'glass', showName: false },
+      { type: 'pomodoro', size: '2x2', bg: 'dark', showName: false },
+      { type: 'todo', size: '2x4', bg: 'glass', showName: true },
+      { type: 'capture', size: '2x2', bg: 'glass', showName: false },
     ],
   },
   {
@@ -37,10 +39,10 @@ export const BUILTIN_PRESETS = [
     description: 'Tasks, calendar, notes, and bookmarks',
     widgetsShown: true,
     widgets: [
-      { type: 'todo', size: '4x2', gx: 0, gy: 0, x: 0.02, y: 0.14, bg: 'glass', showName: true },
-      { type: 'calendar', size: '2x2', gx: 0, gy: 2, x: 0.02, y: 0.42, bg: 'glass', showName: false },
-      { type: 'notes', size: '2x2', gx: 2, gy: 2, x: 0.16, y: 0.42, bg: 'glass', showName: false },
-      { type: 'bookmarkfolders', size: '4x2', gx: 10, gy: 0, x: 0.72, y: 0.14, bg: 'glass', showName: false },
+      { type: 'todo', size: '4x2', bg: 'glass', showName: true },
+      { type: 'calendar', size: '2x2', bg: 'glass', showName: false },
+      { type: 'bookmarkfolders', size: '4x2', bg: 'glass', showName: false },
+      { type: 'notes', size: '2x2', bg: 'glass', showName: false },
     ],
   },
   {
@@ -50,10 +52,10 @@ export const BUILTIN_PRESETS = [
     description: 'Weather forecast, world clock, tasks, and notes',
     widgetsShown: true,
     widgets: [
-      { type: 'forecast', size: '4x2', gx: 0, gy: 0, x: 0.02, y: 0.14, bg: 'glass', showName: false },
-      { type: 'worldclock', size: '4x2', gx: 0, gy: 2, x: 0.02, y: 0.42, bg: 'glass', showName: false },
-      { type: 'todo', size: '4x2', gx: 10, gy: 0, x: 0.72, y: 0.14, bg: 'glass', showName: true },
-      { type: 'notes', size: '4x2', gx: 10, gy: 2, x: 0.72, y: 0.42, bg: 'glass', showName: false },
+      { type: 'forecast', size: '4x2', bg: 'glass', showName: false },
+      { type: 'todo', size: '4x2', bg: 'glass', showName: true },
+      { type: 'worldclock', size: '4x2', bg: 'glass', showName: false },
+      { type: 'notes', size: '4x2', bg: 'glass', showName: false },
     ],
   },
   {
@@ -63,13 +65,124 @@ export const BUILTIN_PRESETS = [
     description: 'Sticky note, notes, calendar, and bookmarks',
     widgetsShown: true,
     widgets: [
-      { type: 'capture', size: '2x2', gx: 0, gy: 0, x: 0.02, y: 0.14, bg: 'glass', showName: false },
-      { type: 'notes', size: '2x2', gx: 2, gy: 0, x: 0.16, y: 0.14, bg: 'glass', showName: false },
-      { type: 'bookmarkfolders', size: '2x2', gx: 10, gy: 0, x: 0.72, y: 0.14, bg: 'glass', showName: false },
-      { type: 'calendar', size: '2x2', gx: 12, gy: 0, x: 0.84, y: 0.14, bg: 'glass', showName: false },
+      { type: 'capture', size: '2x2', bg: 'glass', showName: false },
+      { type: 'notes', size: '2x2', bg: 'glass', showName: false },
+      { type: 'bookmarkfolders', size: '2x2', bg: 'glass', showName: false },
+      { type: 'calendar', size: '2x2', bg: 'glass', showName: false },
     ],
   },
 ];
+
+function normalizeSize(rawSize, spec, gridAcross) {
+  const allowed = ALL_SIZES.filter((id) => (spec?.sizes ? spec.sizes.includes(id) : id !== '2x4'));
+  let size = allowed.includes(rawSize) ? rawSize : (spec?.size && allowed.includes(spec.size) ? spec.size : allowed[0] || '4x2');
+  // Respect minimum/maximum grid bounds: shrink width if viewport has fewer columns than the widget requests
+  if (size !== 'full') {
+    const [cw] = SIZE_CELLS[size] || [4, 2];
+    if (cw > gridAcross && allowed.includes('2x2')) size = '2x2';
+  }
+  return size;
+}
+
+function cellsForWidget(size, gridAcross) {
+  if (size === 'full') return [Math.max(2, gridAcross), 1];
+  const [cw, ch] = SIZE_CELLS[size] || [4, 2];
+  return [Math.min(cw, Math.max(2, gridAcross)), ch];
+}
+
+function fitsAt(taken, maxCols, maxRows, gx, gy, cw, ch) {
+  if (gx < 0 || gy < 0 || gx + cw > maxCols || gy + ch > maxRows) return false;
+  for (let x = gx; x < gx + cw; x++) {
+    for (let y = gy; y < gy + ch; y++) {
+      if (taken.has(`${x},${y}`)) return false;
+    }
+  }
+  return true;
+}
+
+function markTaken(taken, gx, gy, cw, ch) {
+  for (let x = gx; x < gx + cw; x++) {
+    for (let y = gy; y < gy + ch; y++) taken.add(`${x},${y}`);
+  }
+}
+
+function findSpotInRect(taken, minX, maxX, minY, maxY, cw, ch) {
+  for (let gy = minY; gy + ch <= maxY; gy++) {
+    for (let gx = minX; gx + cw <= maxX; gx++) {
+      if (fitsAt(taken, maxX, maxY, gx, gy, cw, ch)) return { x: gx, y: gy };
+    }
+  }
+  return null;
+}
+
+/**
+ * Pack widget items cleanly using the current grid dimensions:
+ *  - Built-in presets pack from the top-left into a balanced edge cluster before spilling to the rest of the grid.
+ *  - Presets with more widgets than fit in the initial visible area overflow cleanly into extra columns/rows without overlap.
+ *  - Custom presets preserve valid non-overlapping positions when they fit the target grid, and repack anything out of bounds.
+ */
+export function packWidgets(widgets, gridMetrics, { preservePositions = false } = {}) {
+  const across = Math.max(4, gridMetrics?.across || 14);
+  const rows = Math.max(2, gridMetrics?.rows || 6);
+  const left = gridMetrics?.left ?? 24;
+  const top = gridMetrics?.top ?? 80;
+  const pitch = gridMetrics?.pitch || 80;
+  const pitchY = gridMetrics?.pitchY || 80;
+  const winW = Math.max(320, gridMetrics?.innerWidth || (left * 2 + across * pitch));
+  const winH = Math.max(320, gridMetrics?.innerHeight || (top + rows * pitchY + 120));
+
+  const taken = new Set();
+  const maxCols = across * 2;
+  const maxItemW = widgets.reduce((m, w) => Math.max(m, cellsForWidget(w.size, across)[0]), 2);
+  const totalArea = widgets.reduce((sum, w) => {
+    const [cw, ch] = cellsForWidget(w.size, across);
+    return sum + cw * ch;
+  }, 0);
+  const targetRows = Math.max(2, Math.min(rows, 4));
+  const rawBand = Math.ceil(totalArea / targetRows);
+  const evenBand = rawBand + (rawBand % 2);
+  // Keep built-in clusters compact along the top-left edge so large monitors don't spread widgets into the middle
+  const bandCols = Math.min(across, Math.max(4, maxItemW, Math.min(10, evenBand)));
+
+  const pending = [];
+  for (let idx = 0; idx < widgets.length; idx++) {
+    const w = widgets[idx];
+    const [cw, ch] = cellsForWidget(w.size, across);
+    if (preservePositions && w.gx != null && w.gy != null && fitsAt(taken, across, rows, w.gx, w.gy, cw, ch)) {
+      markTaken(taken, w.gx, w.gy, cw, ch);
+      w.order = idx;
+      w.x = Math.max(0.01, Math.min(0.92, (left + w.gx * pitch) / winW));
+      w.y = Math.max(0.05, Math.min(0.88, (top + w.gy * pitchY) / winH));
+    } else {
+      pending.push({ w, idx, cw, ch });
+    }
+  }
+
+  let extraY = rows;
+  for (const { w, idx, cw, ch } of pending) {
+    // 1. Preferred top-left compact band within visible rows
+    let spot = findSpotInRect(taken, 0, bandCols, 0, rows, cw, ch);
+    // 2. Remaining visible area columns
+    if (!spot) spot = findSpotInRect(taken, 0, across, 0, rows, cw, ch);
+    // 3. Overflow horizontally (handled by widget layer horizontal scroll)
+    if (!spot && maxCols > across) spot = findSpotInRect(taken, across, maxCols, 0, rows, cw, ch);
+    // 4. Overflow vertically below visible rows as last resort
+    if (!spot) {
+      spot = findSpotInRect(taken, 0, across, rows, extraY + ch + 4, cw, ch);
+      if (spot) extraY = Math.max(extraY, spot.y + ch);
+    }
+    if (!spot) spot = { x: 0, y: extraY };
+    markTaken(taken, spot.x, spot.y, cw, ch);
+    w.gx = spot.x;
+    w.gy = spot.y;
+    w.order = idx;
+    w.dock = 'free';
+    w.x = Math.max(0.01, Math.min(0.92, (left + spot.x * pitch) / winW));
+    w.y = Math.max(0.05, Math.min(0.88, (top + spot.y * pitchY) / winH));
+  }
+
+  return widgets;
+}
 
 function sanitizeWidgetSnapshot(w) {
   if (!w || typeof w !== 'object' || typeof w.type !== 'string') return null;
@@ -91,7 +204,7 @@ function sanitizeWidgetSnapshot(w) {
 }
 
 /** Create a user preset object from the active setup's widget list and visibility. */
-export function createCustomPreset(name, widgetList, widgetsShown = true) {
+export function createCustomPreset(name, widgetList, widgetsShown = true, gridMetrics = null) {
   const cleanName = String(name || '').trim().slice(0, 40);
   if (!cleanName) throw new Error('Preset name is required');
   const now = Date.now();
@@ -101,16 +214,18 @@ export function createCustomPreset(name, widgetList, widgetsShown = true) {
     builtIn: false,
     createdAt: now,
     updatedAt: now,
+    ...(gridMetrics?.across ? { savedAcross: gridMetrics.across } : {}),
     widgetsShown: widgetsShown !== false,
     widgets: (Array.isArray(widgetList) ? widgetList : []).map(sanitizeWidgetSnapshot).filter(Boolean),
   };
 }
 
 /** Validate a preset against currently registered widget types, returning valid items + skipped types. */
-export function validatePreset(preset, widgetTypes) {
+export function validatePreset(preset, widgetTypes, gridMetrics = null) {
   if (!preset || typeof preset !== 'object' || typeof preset.name !== 'string' || !Array.isArray(preset.widgets)) {
     throw new Error('Invalid widget preset');
   }
+  const across = Math.max(4, gridMetrics?.across || 14);
   const valid = [];
   const skipped = [];
   for (const raw of preset.widgets) {
@@ -121,23 +236,25 @@ export function validatePreset(preset, widgetTypes) {
       skipped.push(snap.type);
       continue;
     }
+    const size = normalizeSize(snap.size, spec, across);
     const baseData = typeof spec.create === 'function' ? spec.create() : {};
     const mergedData = { ...baseData, ...(snap.data || {}) };
     valid.push({
       id: 'w_' + uid(),
       type: snap.type,
-      dock: snap.dock || 'free',
-      sz: snap.sz || 2,
-      size: snap.size || spec.size || '4x2',
-      ...(typeof snap.gx === 'number' ? { gx: snap.gx } : {}),
-      ...(typeof snap.gy === 'number' ? { gy: snap.gy } : {}),
-      ...(typeof snap.x === 'number' ? { x: snap.x } : {}),
-      ...(typeof snap.y === 'number' ? { y: snap.y } : {}),
+      dock: 'free',
+      sz: 2,
+      size,
+      ...(!preset.builtIn && typeof snap.gx === 'number' ? { gx: snap.gx } : {}),
+      ...(!preset.builtIn && typeof snap.gy === 'number' ? { gy: snap.gy } : {}),
+      ...(!preset.builtIn && typeof snap.x === 'number' ? { x: snap.x } : {}),
+      ...(!preset.builtIn && typeof snap.y === 'number' ? { y: snap.y } : {}),
       ...(typeof snap.bg === 'string' ? { bg: snap.bg } : {}),
       ...(typeof snap.showName === 'boolean' ? { showName: snap.showName } : spec.hideName ? { showName: false } : {}),
       data: mergedData,
     });
   }
+  packWidgets(valid, gridMetrics, { preservePositions: !preset.builtIn });
   return {
     widgetsShown: preset.widgetsShown !== false,
     widgets: valid,
@@ -146,8 +263,8 @@ export function validatePreset(preset, widgetTypes) {
 }
 
 /** Apply a validated preset into the target setup (`setup()`) and settings without touching unrelated state. */
-export function applyPreset(preset, { setupObj, settingsObj, widgetTypes }) {
-  const validated = validatePreset(preset, widgetTypes);
+export function applyPreset(preset, { setupObj, settingsObj, widgetTypes, gridMetrics = null }) {
+  const validated = validatePreset(preset, widgetTypes, gridMetrics);
   setupObj.widgets = validated.widgets;
   if (settingsObj) settingsObj.widgetsShown = validated.widgetsShown;
   return validated;

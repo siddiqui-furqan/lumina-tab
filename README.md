@@ -2,100 +2,136 @@
 
 <h1 align="center">Lumina Tab</h1>
 
-<p align="center"><b>A new tab that feels like a quiet place, not another to-do list.</b></p>
+<p align="center"><b>A calm, TV-style new tab page with a depth-layered clock, app dock, widgets, and profiles.</b></p>
 
-<p align="center">A TV-style new tab page: a large clock sitting behind the hills, a dock of your apps, and widgets you can arrange however you like.</p>
+<p align="center">Built as a custom Chrome Manifest V3 extension using plain HTML, CSS, and ES modules with local-first storage.</p>
 
 ---
 
+## Overview
+
+Lumina Tab replaces Chrome's default New Tab page with an ambient workspace built around your wallpaper. A customisable clock sits cleanly behind scene foreground cutouts, paired with a compact app dock, grid-snapping or free-floating widgets, profiles, and full local backup/restore.
+
 ## Features
 
-- **Clock behind the scene.** The clock sits behind the mountains in the wallpaper, so it feels part of the picture. Drag it where you want it. With *Move widgets freely* off, it snaps to the same grid as your widgets.
-- **Modes.** Chill and Work each have their own apps, wallpaper, clock and widgets. Rename them and choose an icon for each.
-- **Dock.** Add apps with **+**, or drag a website link or tab onto the dock. Reorder them by dragging, and right-click for options.
-- **Widgets.** Weather, calendar, notes, a focus timer, world clock, GitHub contributions, Pinterest, a Gmail account list, bookmark folders (with your open tab groups marked on them). Each has its own size, layout and appearance settings.
-- **Wallpapers.** Use the built-in pictures, or add your own from your device or a public link, then frame it (drag to position, zoom to crop).
-- **3D Wallpaper Engine.** Turn a photo into a wallpaper where the clock sits behind its foreground, using a depth model you download once.
-- **Icons.** Pick from a library of icons for modes, widgets and dock shortcuts, or use your own picture.
-- **Keep watching.** Continue Prime Video, Netflix or JioHotstar where you left off (stored only on your computer, and you can turn it off).
-- **Night mode, search, and notes.**
+- **Profiles & Separate Setups:** Switch between Chill, Work, and up to 5 custom modes (custom name + icon). When **Separate setups** is **off** (default), wallpapers and clocks stay separate per mode while dock apps, widgets, and preferences are shared; when **on**, each mode keeps its own independent dock, widgets, and settings.
+- **App Dock & Cross-Profile Movement:** Add sites with **+**, drag links/tabs directly onto the dock, switch between Bar and Drawer styles, customise app icons, reorder tiles, and move dock apps across active profiles when Separate setups is enabled.
+- **Widgets & Widget Presets:**
+  - Supported widgets include **To-do**, **Sticky note**, **Notes**, **Focus timer (Pomodoro)**, **World clock**, **Calendar**, **Events**, **Weather forecast**, **Bookmark folders**, **App folder**, **GitHub**, **GitLab**, **Jira**, **Pinterest**, and **Gmail accounts**.
+  - Snap to the responsive grid or toggle *Move widgets freely* in Settings.
+  - **Built-in & Custom Presets:** Apply built-in arrangements (**Minimal**, **Focus**, **Productivity**, **Dashboard**, **Personal**) sized to your screen from **Settings → Widgets** or **+ → Widgets**, or save, rename, apply, and delete your own custom presets.
+- **Bookmark Folders Widget:** Browse your Bookmarks bar folders with folder sorting, nested popovers, and live Chrome tab group status indicators (native Chrome bookmarks and tab groups remain managed by Chrome).
+- **Clock Customisation:** Adjust position (drag anywhere or snap to the widget grid), size, weight, colour (auto contrast, palette swatches, or custom), fade, 12/24-hour format, optional seconds, and top-bar mini clock mode.
+- **Wallpapers & 3D Depth Framing:** Choose built-in layered scenes (*Mountains*, *Dusk*, *Glen*, *Mist*) or upload your own photos, frame and zoom them interactively, and optionally download the local **3D Wallpaper Engine** depth model (Depth Anything V2 Small) to layer the foreground in front of the clock.
+- **Complete Backup & Restore (`.zip` & Legacy `.json`):**
+  - Exports a versioned `lumina-tab-backup-YYYY-MM-DD.zip` archive containing settings, profiles, Separate setups state, dock apps, widgets, widget presets, Notes, extracted custom icons, and all IndexedDB wallpaper blobs + framing metadata.
+  - Strictly excludes connected-service tokens (`pinterest:*`, `gitlab:*`, `jira:*`), Events secret calendar URLs, transient caches, and browser data.
+  - Restores safely with archive/asset validation, confirmation summary, automatic pre-restore rollback snapshot on failure, and backwards compatibility with legacy `{ betterTab: 1 }` JSON backups.
+- **Custom Tab Title & Icon:** Override the browser tab strip title and favicon independently without changing Lumina Tab's product identity or version display in Settings → About.
+- **Header Button Visibility:** Choose **Always visible** or **Show on hover** (revealing controls smoothly on mouse hover, keyboard focus, open menus, and touchscreens without layout shift).
+- **Compact Icon Picker:** Anchor-positioned, viewport-clamped icon popover with category filtering, search, keyboard navigation (`Arrow` keys, `Home`, `End`, `Escape`), custom image upload, and reset to default.
+- **Search, Notes, Night Mode & Keep Watching:** Built-in search bar (with engine picker and app matching), Notes overlay, dim Night mode toggle, and optional Keep watching cards (Prime Video, Netflix, JioHotstar).
+- **GitHub Updates & Releases:** Checks public GitHub Releases (`siddiqui-furqan/lumina-tab`) with clear loading, up-to-date, empty-releases, rate-limit, HTTP error, and offline retry states, linking directly to the release and `.zip` download.
 
-## Install
+---
 
-Lumina Tab is loaded as an unpacked Chrome extension.
+## System Requirements
 
-1. Download the latest `LuminaTab-vX.Y.Z.zip` from the [Releases page](https://github.com/siddiqui-furqan/lumina-tab/releases), and unzip it somewhere it can stay (for example your Documents folder). Or clone the repository from <https://github.com/siddiqui-furqan/lumina-tab>.
-2. Open `chrome://extensions` and turn on **Developer mode** (top right).
-3. Click **Load unpacked** and choose the folder that contains `manifest.json`.
-4. Open a new tab. If Chrome asks whether to keep the changed new tab page, choose **Keep it**.
+- **Browser:** Google Chrome (or any Chromium-based browser supporting Manifest V3 such as Microsoft Edge, Brave, Arc, Opera, or Vivaldi).
+- **Optional 3D Wallpaper Engine:** A browser supporting WebAssembly and `OffscreenCanvas` (requires ~27 MB model download on first opt-in).
 
-Edge, Brave, Arc, Opera and Vivaldi work the same way (`edge://extensions`, `brave://extensions`, and so on).
+---
 
-## Updating
+## Installation (Load Unpacked)
 
-Lumina Tab checks your GitHub releases once a day and shows a small notice in the corner of the new tab when a newer version is out. To update, unzip the new release over your Lumina Tab folder, then press the reload button on its card in `chrome://extensions`. Your settings, modes, wallpapers and notes are kept, because they are stored in the browser.
+Lumina Tab runs as an unpacked Manifest V3 browser extension:
 
-See [PUBLISHING.md](PUBLISHING.md) for how new versions are released.
+1. Download `Lumina-Tab-vX.Y.Z.zip` from the [GitHub Releases page](https://github.com/siddiqui-furqan/lumina-tab/releases) and extract it to a permanent folder (for example `Documents\Lumina-Tab`), **or** clone this repository:
+   ```sh
+   git clone https://github.com/siddiqui-furqan/lumina-tab.git
+   ```
+2. Open `chrome://extensions` (`edge://extensions` on Edge, `brave://extensions` on Brave).
+3. Enable **Developer mode** in the top-right corner.
+4. Click **Load unpacked** and select the folder containing `manifest.json`.
+5. Open a new tab and choose **Keep it** if Chrome prompts to confirm the New Tab override.
 
-## Configuration
+---
 
-Right-click the background or a widget, or open **Settings** from the dock. Main areas:
+## Updating Lumina Tab
 
-- **Clock**: position, size, weight, colour, 12- or 24-hour time, and the small top-bar clock.
-- **Modes**: switch the mode switcher on or off, separate setups per mode, rename modes and choose their icons.
-- **Widgets**: *Move widgets freely* decides whether widgets and the clock snap to the grid. Each widget's gear menu has its own settings.
-- **Wallpaper**: choose a picture, add your own, or use the 3D Wallpaper Engine.
-- **About**: the tab title and tab icon, and update checks.
-- **Backup**: export your settings and apps to a file, and import them again.
+Unpacked extensions do not auto-update in Chrome. Lumina Tab checks GitHub Releases once per day (or manually via **Settings → About → Check now**) and notifies you when a newer stable release is published:
 
-## Privacy
+1. Download the latest `Lumina-Tab-vX.Y.Z.zip` from the update notice or **Settings → About → Releases**.
+2. Extract its contents over your existing Lumina Tab folder (replacing the old extension files).
+3. Open `chrome://extensions` and click the **Reload** (`↻`) button on the Lumina Tab card.
 
-Lumina Tab has no backend. It doesn't collect analytics, doesn't use cookies and doesn't send your data anywhere.
+Your settings, modes, apps, widgets, presets, notes, and wallpapers stay stored in your browser.
 
-- **Your settings, apps, notes, widgets and wallpapers** are stored in your browser (`chrome.storage` and IndexedDB).
-- **Keep watching** reads only the title, episode, poster and progress from the video player on Prime Video, Netflix and JioHotstar, and saves them on this computer.
-- **Gmail accounts** reads Gmail's own inbox feed with your browser's existing sign-in, to learn which email address is at each account number. The list stays on this computer.
-- **Update check:** once a day Lumina Tab asks GitHub for the latest release. It sends nothing about you.
-- **Network requests** are made only for what you use: app icons (from the sites themselves), weather from [Open-Meteo](https://open-meteo.com/), the depth model from Hugging Face when you choose to download it, and the services you connect in widgets.
-- **Bookmarks and tab groups** are read from your browser only, and tab addresses are never stored or sent anywhere.
+---
+
+## Backing Up & Restoring Data
+
+1. Open **Settings → Advanced → Backup**.
+2. Click **Export** to save a complete `lumina-tab-backup-YYYY-MM-DD.zip` archive (settings, profiles, widgets, presets, notes, custom icons, and uploaded wallpapers).
+3. Click **Import** and choose either a `.zip` backup or a legacy `.json` backup to preview a summary and confirm replacement.
+4. After restoring, connected service logins remain on your device if already signed in, while Events calendar feed links (intentionally excluded for privacy) and Google account widgets can be reconnected as needed.
+
+---
+
+## Privacy & Local Storage
+
+Lumina Tab has no developer backend, analytics, or tracking cookies.
+
+- **Local Storage (`chrome.storage.local`):** Stores `state` (settings, profiles, shared setup, presets), `notes`, custom `icon:*` assets, weather preferences/cache, playback progress (`watch:*`), and optional connected-service credentials (`pinterest:*`, `gitlab:*`, `jira:*`).
+- **IndexedDB (`bettertab`):** Stores uploaded wallpaper background/foreground/thumbnail blobs and framing metadata.
+- **Cache Storage (`bettertab-engine-v2`):** Caches the optional Depth Anything V2 Small ONNX model (`~27 MB`) downloaded from Hugging Face only if you open the 3D Wallpaper Engine.
+- **External Requests:** Made only for user-requested features—site icons/metadata when adding dock apps, [Open-Meteo](https://open-meteo.com/) weather forecasts, public GitHub Release checks (`api.github.com`), Gmail inbox feed (for the Gmail accounts widget using existing browser session), and integrations you explicitly connect.
+
+---
 
 ## Permissions
 
-| Permission | Why |
+| Permission | Why it is required |
 | --- | --- |
-| `storage`, `unlimitedStorage` | Saves your settings, apps, wallpapers and widget data |
-| `favicon` | Shows the icons of the sites you add |
-| `geolocation` | Weather for your location (optional) |
-| `bookmarks` | Reads your Bookmarks bar folders for the Bookmark folders widget |
-| `tabs`, `tabGroups` | Marks open tab groups on the Bookmark folders widget, and opens or switches to them |
-| `<all_urls>` (host access) | Fetches icons and page details for the apps you add, from their own sites |
+| `storage`, `unlimitedStorage` | Save settings, modes, dock apps, widgets, notes, presets, custom icons, and wallpaper data locally |
+| `favicon` | Render site favicons cleanly for dock shortcuts and bookmark links |
+| `geolocation` | Optional current-location lookup for Weather |
+| `bookmarks` | Read Bookmarks bar folders for the Bookmark folders widget |
+| `tabs`, `tabGroups` | Display open tab group status and switch to or open folders as native Chrome tab groups |
+| `<all_urls>` (host access) | Fetch app icons/page titles when adding shortcuts, and run optional Keep watching content scripts on supported video sites |
+
+---
+
+## Known Limitations
+
+- **Unpacked updates are manual:** Chrome does not auto-install updates for unpacked extensions; follow [Updating Lumina Tab](#updating-lumina-tab).
+- **Local HTTP preview mode:** Opening `newtab.html` directly over HTTP falls back to `localStorage` and cannot access `chrome.bookmarks` or `chrome.tabGroups` APIs; CORS applies outside the extension origin.
+- **Legacy JSON imports:** Older `{ betterTab: 1 }` `.json` files do not include IndexedDB wallpaper blobs (existing wallpapers on the device are preserved during JSON restore).
+
+---
 
 ## Development
 
-There is no build step. Lumina Tab is plain HTML, CSS and JavaScript modules.
-
-1. Clone the repository.
-2. Load it with **Load unpacked** (see [Install](#install)).
-3. After a change, press the reload button on the extension card, then open a new tab.
-
-Useful checks before you commit:
+There is no build pipeline—Lumina Tab uses plain HTML, CSS, and native browser ES modules.
 
 ```sh
-node --check js/app.js   # repeat for the other modules you changed
+# Check syntax across all modules
+for f in js/*.js; do node --check "$f"; done
 ```
 
-The main files are `newtab.html` (page), `styles.css` (look), `js/app.js` (modes, dock, clock, wallpaper, settings), `js/widgets.js` (the floating widget layer), and `js/bookmark-widgets.js` (Bookmark folders).
+Key files:
+- `newtab.html`, `styles.css` — New Tab layout, dialogs, themes, and animations
+- `js/app.js` — Application boot, profiles/Separate setups, dock, clock, wallpapers, and settings
+- `js/backup.js`, `js/unzip.js` — Versioned ZIP backup/restore with validation and rollback
+- `js/presets.js` — Built-in & custom widget presets and resolution-aware grid packer
+- `js/widgets.js`, `js/widgets-more.js`, `js/bookmark-widgets.js` — Floating grid/free widget layer and widget modules
+- `js/updates.js` — GitHub Releases API checker & semver comparison
+- `js/icon-library.js` — Searchable, keyboard-navigable vector icon picker
 
-## Contributing
+---
 
-Contributions of every size are welcome: a bug report, a fix, a new widget, a wallpaper, or an idea.
+## Credits & Licence
 
-1. Fork this repository and clone your fork.
-2. Load it in Chrome with **Load unpacked** (see [Install](#install)).
-3. Make a change, check it in a new tab, and open a pull request.
+Lumina Tab is a customised and rebranded fork of **BetterTab** by [Rahul](https://github.com/rahul-codes-insta), originally released under the MIT License. All original copyright and permission notices remain intact in [LICENSE](LICENSE).
 
-## Credits and licence
-
-Lumina Tab is a rebranded and extended version of **BetterTab** by [Rahul](https://github.com/rahul-codes-insta), released under the MIT License. The original project and its licence are preserved in [LICENSE](LICENSE). Thanks to the original author for the foundation this is built on.
-
-Lumina Tab is released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE).

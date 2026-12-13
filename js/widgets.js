@@ -1177,35 +1177,53 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     const maxX = canvasW - viewW > 1 ? Math.round(canvasW - viewW) : 0;
     scrollX = Math.min(Math.max(0, scrollX), maxX);
     // A short window can leave the shrunken grid narrower than the window: keep it centred.
-    const left = b.left - scrollX + Math.max(0, (viewW - canvasW) / 2);
+    const baseLeft = b.left + Math.max(0, (viewW - canvasW) / 2);
+    const left = baseLeft - scrollX;
     // When it scrolls sideways, the widgets end a little higher to make room for the scrollbar.
     view = { left: b.left, right: b.right, bottom: b.bottom - (maxX > 0 ? 24 : 0), maxX, canvasW, viewW };
     const g = { across, down, left, top: b.top, pitch, pitchY, unit, gap, gapY };
-    const key = `${across}:${down}:${left}:${b.top}:${pitch}:${pitchY}`;
+    const key = `${across}:${down}:${baseLeft}:${b.top}:${pitch}:${pitchY}`;
     if (key !== gridKey) {
       gridKey = key;
-      cellsEl.style.cssText = `left:${left}px;top:${b.top}px;grid-template-columns:repeat(${across},${unit}px);grid-auto-rows:${unit}px;gap:${gapY}px ${gap}px`;
+      cellsEl.style.cssText = `left:${baseLeft}px;top:${b.top}px;grid-template-columns:repeat(${across},${unit}px);grid-auto-rows:${unit}px;gap:${gapY}px ${gap}px`;
       cellsEl.innerHTML = '<span></span>'.repeat(across * down);
       Object.assign(layer.querySelector('.w-zone').style, {
         left: b.left + 'px', top: b.top + 'px', width: viewW + 'px', height: (b.bottom - b.top) + 'px',
       });
     }
+    cellsEl.style.transform = scrollX ? `translateX(${-scrollX}px)` : '';
     paintScrollbar();
     return g;
   }
 
   // Fade a widget where the window cuts it: the left/right window edges and the bottom of the
-  // widget area. Each widget gets its own mask, so its frosted glass keeps working.
+  // widget area. Reads all rects before writing masks to avoid interleaved layout thrashing.
   const FADE = 44;
   function cutEdges() {
     const grid = gridOn();
+    if (!grid) {
+      for (const el of mounted.values()) {
+        if (el.style.maskImage || el.style.webkitMaskImage) el.style.maskImage = el.style.webkitMaskImage = '';
+      }
+      return;
+    }
+    const rects = [];
     for (const el of mounted.values()) {
-      if (!grid || el.classList.contains('dragging')) { el.style.maskImage = el.style.webkitMaskImage = ''; continue; }
-      const r = el.getBoundingClientRect();
+      if (el.classList.contains('dragging')) {
+        rects.push([el, null]);
+        continue;
+      }
+      rects.push([el, el.getBoundingClientRect()]);
+    }
+    for (const [el, r] of rects) {
+      if (!r) { el.style.maskImage = el.style.webkitMaskImage = ''; continue; }
       const fadeL = view.maxX > 0 && scrollX > 0 && r.left < FADE;
       const fadeR = view.maxX > 0 && scrollX < view.maxX && r.right > innerWidth - FADE;
       const fadeB = r.bottom > view.bottom + 1;
-      if (!fadeL && !fadeR && !fadeB) { el.style.maskImage = el.style.webkitMaskImage = ''; continue; }
+      if (!fadeL && !fadeR && !fadeB) {
+        if (el.style.maskImage || el.style.webkitMaskImage) el.style.maskImage = el.style.webkitMaskImage = '';
+        continue;
+      }
       // The mask reaches PAD px past the widget on every side, so its shadow isn't cut away.
       const PAD = 70, ox = r.left - PAD, oy = r.top - PAD;
       const x0 = fadeL ? `transparent ${-ox}px, #000 ${FADE - ox}px` : '#000 0';
@@ -1780,7 +1798,7 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
       const el = mounted.get(w.id) || build(w);
       mounted.set(w.id, el);
       el.classList.add('free');
-      free.append(el);
+      if (el.parentNode !== free) free.append(el);
       place(el, w);
     }
   }
@@ -1803,7 +1821,7 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
       if (!p) p = { x: Math.max(0, Math.min(want.x, g.across - cw)), y: Math.max(0, Math.min(want.y, g.down - ch)) };
       placed.push({ gx: p.x, gy: p.y, size: w.size });
       el.classList.add('free');
-      free.append(el);
+      if (el.parentNode !== free) free.append(el);
       if (w.size === 'full') { // one row across the screen: width comes from the grid, not a fixed size
         el.style.width = (cw * g.pitch - g.gap) + 'px';
         el.style.height = (ch * g.pitchY - g.gapY) + 'px';
@@ -1823,10 +1841,14 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     el.style.left = p.x + 'px';
     el.style.top = p.y + 'px';
   }
+  let resizeRaf = 0;
   addEventListener('resize', () => {
-    if (gridOn()) return render();
-    grid();
-    getList().filter((w) => w.dock === 'free').forEach((w) => mounted.has(w.id) && place(mounted.get(w.id), w));
+    cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      if (gridOn()) return render();
+      grid();
+      getList().filter((w) => w.dock === 'free').forEach((w) => mounted.has(w.id) && place(mounted.get(w.id), w));
+    });
   });
 
   /* ---------- moving ---------- */
@@ -1964,8 +1986,12 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     }
     showZones(true);
 
-    const move = (ev) => {
-      if (ev.pointerId !== pid) return;
+    let dragRaf = 0;
+    let lastEv = null;
+    const applyMove = () => {
+      dragRaf = 0;
+      const ev = lastEv;
+      if (!ev) return;
       const p = clampTo(ev.clientX - dx, ev.clientY - dy, r.width, r.height); // stays inside the widget area
       el.style.left = p.x + 'px';
       el.style.top = p.y + 'px';
@@ -1981,7 +2007,13 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
         slot.style.transform = `translate(${at.x}px, ${at.y}px)`;
       }
     };
+    const move = (ev) => {
+      if (ev.pointerId !== pid) return;
+      lastEv = ev;
+      if (!dragRaf) dragRaf = requestAnimationFrame(applyMove);
+    };
     const cleanup = () => {
+      cancelAnimationFrame(dragRaf);
       removeEventListener('pointermove', move);
       removeEventListener('pointerup', up);
       removeEventListener('pointercancel', up);
@@ -2199,6 +2231,28 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     };
   }
 
-  return { render, add, fitsAbove, gridForClock, reset: () => { for (const el of mounted.values()) el.remove(); mounted.clear(); render(); } };
+  function getGridMetrics() {
+    const b = bounds();
+    const { viewW, ratioX, ratioY, fitAcross, fullUnit, rows } = measure(b);
+    const viewH = Math.max(120, b.bottom - b.top);
+    const fitW = viewW / (fitAcross + (fitAcross - 1) * ratioX);
+    const fitH = viewH / (Math.max(2, rows) + (Math.max(2, rows) - 1) * ratioY);
+    const MIN = 140 / (2 + ratioX);
+    const unit = Math.max(Math.min(fullUnit, fitW, fitH), Math.min(fullUnit, MIN));
+    const gap = unit * ratioX, gapY = unit * ratioY;
+    return {
+      across: fitAcross,
+      rows: Math.max(2, rows),
+      left: b.left,
+      top: b.top,
+      viewW,
+      viewH,
+      pitch: unit + gap,
+      pitchY: unit + gapY,
+      sizesOf: (type) => sizesOf(type).map(([id]) => id),
+    };
+  }
+
+  return { render, add, fitsAbove, gridForClock, getGridMetrics, reset: () => { for (const el of mounted.values()) el.remove(); mounted.clear(); render(); } };
 }
 

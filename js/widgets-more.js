@@ -202,20 +202,63 @@ export const extraWidgets = {
       function shapeRing() {
         if (!card) return;
         const W = card.clientWidth, H = card.clientHeight;
-        const r = Math.max(0, parseFloat(getComputedStyle(card).borderTopLeftRadius) - 3);
+        if (!W || !H) return;
+        const rawR = parseFloat(getComputedStyle(card).borderTopLeftRadius);
+        const r = Math.max(0, (Number.isFinite(rawR) ? rawR : 18) - 3);
         const i = 3, x0 = i, y0 = i, x1 = W - i, y1 = H - i, mid = W / 2; // half the line's width, so it hugs the edge
         const dpath = `M${mid},${y0} H${x1 - r} A${r},${r} 0 0 1 ${x1},${y0 + r} V${y1 - r} A${r},${r} 0 0 1 ${x1 - r},${y1} H${x0 + r} A${r},${r} 0 0 1 ${x0},${y1 - r} V${y0 + r} A${r},${r} 0 0 1 ${x0 + r},${y0} Z`;
         ring.setAttribute('viewBox', `0 0 ${W} ${H}`);
         ring.querySelectorAll('path').forEach((p) => p.setAttribute('d', dpath));
       }
-      if (card) new ResizeObserver(shapeRing).observe(card);
+      let ringObs = null;
+      if (card) {
+        ringObs = new ResizeObserver(shapeRing);
+        ringObs.observe(card);
+      }
+
+      let lastSig = '';
+      let timer = 0;
+      function stopTicker() {
+        if (timer) { clearInterval(timer); timer = 0; }
+      }
+      function startTicker() {
+        if (timer || !run.running || document.hidden) return;
+        timer = setInterval(() => {
+          if (!body.isConnected) {
+            stopTicker();
+            ring.remove();
+            ringObs?.disconnect();
+            document.removeEventListener('visibilitychange', onVis);
+            return;
+          }
+          if (run.running && left() <= 0) finish();
+          else paint();
+        }, 250);
+      }
+      const onVis = () => {
+        if (!body.isConnected) {
+          stopTicker();
+          ringObs?.disconnect();
+          document.removeEventListener('visibilitychange', onVis);
+          return;
+        }
+        if (document.hidden) stopTicker();
+        else if (run.running) {
+          if (left() <= 0) finish();
+          else { paint(); startTicker(); }
+        }
+      };
+      document.addEventListener('visibilitychange', onVis);
 
       function left() {
         return run.running ? Math.max(0, Math.round((run.endsAt - Date.now()) / 1000)) : run.left;
       }
-      function paint() {
+      function paint(force = false) {
         const secs = left();
         const total = pomoLen(d, run.phase);
+        const sig = `${secs}:${total}:${run.phase}:${run.running}:${d.round || 0}:${d.every}:${d.today || 0}:${d.goal || 0}`;
+        if (!force && sig === lastSig) return;
+        lastSig = sig;
         const m = Math.floor(secs / 60), s = secs % 60;
         time.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
         phase.textContent = phaseName(run.phase).toUpperCase();
@@ -237,6 +280,7 @@ export const extraWidgets = {
         meta.textContent = goal ? `${d.today || 0} of ${goal} sessions today` : `${d.today || 0} session${d.today === 1 ? '' : 's'} today`;
       }
       function finish() {
+        stopTicker();
         if (d.chime !== false) { try { chime(); } catch { /* no audio */ } }
         if (run.phase === 'focus') {
           d.round = (d.round || 0) + 1;
@@ -247,26 +291,23 @@ export const extraWidgets = {
         run.running = false;
         if (run.phase === 'focus' ? d.autoFocus : d.autoBreak) start();
         api.save();
-        paint();
+        paint(true);
       }
       function start() {
         run.endsAt = Date.now() + run.left * 1000;
         run.running = true;
         api.save();
-        paint();
+        paint(true);
+        startTicker();
       }
       go.addEventListener('click', () => {
-        if (run.running) { run.left = left(); run.running = false; api.save(); paint(); }
+        if (run.running) { run.left = left(); run.running = false; stopTicker(); api.save(); paint(true); }
         else start();
       });
       $('.pm-skip').addEventListener('click', finish);
       pomoSkip.set(w.id, finish);
-      const timer = setInterval(() => {
-        if (!body.isConnected) { ring.remove(); return clearInterval(timer); }
-        if (run.running && left() <= 0) finish();
-        else paint();
-      }, 250);
-      paint();
+      if (run.running) startTicker();
+      paint(true);
     },
     chips: (w) => [
       { label: 'Edge line', title: 'A line around the edge that fills as time passes', get: () => w.data.ring !== false, set: (v) => { w.data.ring = v; } },
