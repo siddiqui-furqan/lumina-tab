@@ -1220,6 +1220,31 @@ dialog.add-sheet[open] { display: flex; animation: sheetIn .32s cubic-bezier(.2,
 dialog.add-sheet::backdrop { background: rgba(0, 6, 8, .25); backdrop-filter: blur(3px); }
 .as-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 16px 4px 20px; flex: none; }
 .as-tabs button { padding: 7px 18px; font-size: 13.5px; }
+.as-search-wrap {
+  position: relative; display: flex; align-items: center; flex: none;
+  margin: 10px 20px 4px; border-radius: 12px;
+  border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.05);
+  transition: border-color .15s ease, background .15s ease;
+}
+.as-search-wrap:focus-within { border-color: rgba(255,255,255,.32); background: rgba(255,255,255,.08); }
+.as-search-ic { position: absolute; left: 13px; color: rgba(255,255,255,.45); pointer-events: none; }
+dialog.add-sheet .as-search-wrap input {
+  width: 100%; height: 38px; min-width: 0; margin: 0; padding: 0 36px 0 36px; border: 0; outline: none;
+  background: none; color: inherit; font: 400 13.5px Inter, system-ui, sans-serif;
+}
+dialog.add-sheet .as-search-wrap input::placeholder { color: rgba(255,255,255,.42); }
+.as-search-clear {
+  position: absolute; right: 6px; width: 26px; height: 26px; border: 0; border-radius: 8px; padding: 0;
+  display: grid; place-items: center; background: none; color: rgba(255,255,255,.55); cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.as-search-clear[hidden] { display: none; }
+.as-search-clear:hover, .as-search-clear:focus-visible { background: rgba(255,255,255,.1); color: #fff; outline: none; }
+.as-empty {
+  margin: 14px 0 6px; padding: 20px 14px; border-radius: 14px; text-align: center;
+  font-size: 13px; color: rgba(255,255,255,.52); background: rgba(255,255,255,.035);
+}
+.as-empty[hidden] { display: none; }
 .as-pane { flex: 1 1 auto; min-height: 0; padding: 6px 20px 22px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.18) transparent; }
 .as-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 12px; }
 .as-title { font-size: 15px; font-weight: 650; }
@@ -2903,6 +2928,18 @@ body.clock-fade-off:not(.clock-mini) .clock { -webkit-mask-image: none; mask-ima
 .gm-logo { display: grid; place-items: center; width: 30px; height: 30px; flex: none; }
 .gm-logo svg { width: 30px; height: 30px; display: block; }
 .gm-title { flex: 1; font: 500 22px Inter, system-ui, sans-serif; letter-spacing: -.02em; }
+/* Refresh: hidden until you hover the widget (or tab to it), and quiet even then */
+.gm-refresh {
+  width: 26px; height: 26px; flex: none; margin-right: -4px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; background: none; color: inherit; cursor: pointer;
+  opacity: 0; transition: opacity .18s ease, background .15s ease;
+}
+.widget:hover .gm-refresh, .gm-refresh:focus-visible { opacity: .4; }
+.gm-refresh:hover, .gm-refresh:focus-visible { opacity: .75 !important; background: rgba(127,127,127,.14); outline: none; }
+.gm-refresh.spin { opacity: .6; }
+.gm-refresh.spin svg { animation: gm-spin .8s linear infinite; }
+@keyframes gm-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .gm-refresh.spin svg { animation: none; } }
 .gm-list { list-style: none; margin: 0; padding: 0 6px 6px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .gm-list::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .gm-list[hidden] { display: none; }
@@ -3039,3 +3076,16 @@ body.clock-fade-off:not(.clock-mini) .clock { -webkit-mask-image: none; mask-ima
   transition: background .15s ease, border-color .15s ease;
 }
 .as-preset-pill:hover, .as-preset-pill:focus-visible { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.32); }
+
+/* ---------- recovery screen (app.js → showRecovery): only if Lumina Tab can't start ---------- */
+.lt-recover { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; padding: 16px; background: rgba(6, 10, 12, .72); }
+.lt-recover-card {
+  width: min(380px, 100%); padding: 22px; border-radius: 22px; color: #fff;
+  background: rgba(20, 26, 28, .96); border: 1px solid rgba(255,255,255,.12); box-shadow: 0 24px 60px rgba(0,0,0,.5);
+  font: 14px/1.5 Inter, system-ui, sans-serif;
+}
+.lt-recover-card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
+.lt-recover-card p { margin: 0 0 18px; color: rgba(255,255,255,.72); }
+.lt-recover-btns { display: flex; gap: 8px; justify-content: flex-end; }
+.lt-recover-btns button { padding: 8px 14px; border-radius: 999px; border: 0; cursor: pointer; font: 600 13px Inter, system-ui, sans-serif; color: #fff; background: rgba(255,255,255,.12); }
+.lt-recover-btns button.primary { background: #fff; color: #111; }

@@ -7,7 +7,7 @@ import {
 import { fetchCurrent, searchCities, currentPosition, iconSvg, describe } from './weather.js';
 import { buildSettings } from './settings-ui.js';
 import { uiConfirm, uiAlert, uiPrompt } from './ui-dialog.js';
-import { createWidgetLayer, WIDGET_TYPES, moveModeMenuItem, showMoveModeMenu } from './widgets.js';
+import { createWidgetLayer, WIDGET_TYPES, isKnownWidget, moveModeMenuItem, showMoveModeMenu } from './widgets.js';
 import { createSearch, ENGINES } from './search.js';
 import { flip, exit, measure, play, reducedMotion } from './motion.js';
 import { limitDrag, dropPosition } from './clock-drag.js';
@@ -19,6 +19,7 @@ import { pictureColors, clockFillFor, swatchBg, BASE_SWATCHES } from './palette.
 import { iconGridPanel, iconSvg as libIconSvg } from './icon-library.js';
 import { createBackupArchive, parseBackupFile, applyBackupPlan } from './backup.js';
 import { BUILTIN_PRESETS, createCustomPreset, applyPreset, renameCustomPreset, deleteCustomPreset } from './presets.js';
+import { hostOf, isPopCacheFresh, resolvePickerDisplaySrc, filterPopularApps, filterWidgetEntries } from './picker-utils.js';
 
 // Built-in Notes app: a tile like any other, opening the notes overlay (newtab.html#notes).
 const NOTES_URL = new URL('newtab.html#notes', location.href).href;
@@ -144,13 +145,13 @@ function normalizeAppNotes(apps, addIfMissing) {
  */
 function normalize(st) {
   st = migrate(st);
-  // The Tab groups widget was removed. Its placements are dropped so they can't leave a broken widget
-  // behind. Nothing else is touched: Chrome's tab groups and the Bookmarks widget are unaffected.
+  // Drop unknown or retired widget types (such as removed tabgroups or hand-edited entries)
+  // from both per-profile and shared setups so they cannot break startup.
   for (const p of st.profiles || []) {
-    if (Array.isArray(p.widgets)) p.widgets = p.widgets.filter((w) => w?.type !== 'tabgroups');
+    if (Array.isArray(p.widgets)) p.widgets = p.widgets.filter((w) => w && isKnownWidget(w.type));
   }
   if (Array.isArray(st.shared?.widgets)) {
-    st.shared.widgets = st.shared.widgets.filter((w) => w?.type !== 'tabgroups');
+    st.shared.widgets = st.shared.widgets.filter((w) => w && isKnownWidget(w.type));
   }
   st.settings = { ...DEFAULT_SETTINGS, ...st.settings };
   // "No location" used to mean "my location": keep that for anyone who already had weather on.
@@ -1045,6 +1046,15 @@ async function applyIcon(app, res) {
     await store.set({ ['icon:' + app.id]: res.dataUrl });
   }
   if (res.source === 'brandfetch') delete app.bfMissAt;
+  // Keep popular-pick cache synchronized with dock resolutions so both surfaces match.
+  const host = hostOf(app.url);
+  if (host && res.source !== 'custom' && res.source !== 'letter' && popIcons) {
+    const icon = res.kind === 'remote'
+      ? { kind: 'remote', url: res.url, source: res.source }
+      : { kind: 'data', dataUrl: res.dataUrl, source: res.source };
+    popIcons[host] = { at: Date.now(), pv: ICON_PIPELINE, icon };
+    savePopIcons();
+  }
   save();
 }
 
@@ -1430,19 +1440,30 @@ const POPULAR = {
   ],
 };
 const addSheet = $('#addSheet');
+const addSearchEl = $('#addSearch');
+const addSearchClear = $('#addSearchClear');
 let popSet = 'chill';
-const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+let addTab = 'apps';
+let addQuery = '';
+
+function syncAddSearchUi() {
+  addSearchEl.value = addQuery;
+  addSearchClear.hidden = !addQuery.trim();
+}
 
 function openAddSheet(tab = 'apps') {
   setDrawer(false);
   closeSettings();
   popSet = state.activeProfile === 'work' ? 'work' : 'chill';
+  addQuery = '';
+  syncAddSearchUi();
   showAddTab(tab);
   renderPopular();
   renderWidgetCards();
   addSheet.showModal();
 }
 function showAddTab(tab) {
+  addTab = tab;
   addSheet.querySelectorAll('#addTabs button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.tab === tab)));
   addSheet.querySelectorAll('.as-pane').forEach((p) => {
     const was = p.hidden;
@@ -1450,10 +1471,39 @@ function showAddTab(tab) {
     if (was && !p.hidden && !reducedMotion()) p.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' });
   });
 }
-addSheet.querySelectorAll('#addTabs button').forEach((b) => b.addEventListener('click', () => showAddTab(b.dataset.tab)));
+addSheet.querySelectorAll('#addTabs button').forEach((b) => b.addEventListener('click', () => {
+  showAddTab(b.dataset.tab);
+  if (addQuery.trim()) {
+    if (b.dataset.tab === 'apps') renderPopular();
+    else renderWidgetCards();
+  }
+}));
+addSearchEl.addEventListener('input', () => {
+  addQuery = addSearchEl.value;
+  addSearchClear.hidden = !addQuery.trim();
+  if (addTab === 'apps') renderPopular();
+  else renderWidgetCards();
+});
+addSearchEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && addQuery) {
+    e.preventDefault();
+    e.stopPropagation();
+    addQuery = '';
+    syncAddSearchUi();
+    if (addTab === 'apps') renderPopular();
+    else renderWidgetCards();
+  }
+});
+addSearchClear.addEventListener('click', () => {
+  addQuery = '';
+  syncAddSearchUi();
+  if (addTab === 'apps') renderPopular();
+  else renderWidgetCards();
+  addSearchEl.focus();
+});
 $('#addClose').addEventListener('click', () => addSheet.close());
 addSheet.addEventListener('click', (e) => { if (e.target === addSheet) addSheet.close(); }); // click on the backdrop
-addSheet.addEventListener('close', () => { quick.seq++; resetQuick(); });
+addSheet.addEventListener('close', () => { quick.seq++; resetQuick(); addQuery = ''; syncAddSearchUi(); });
 
 /* ---------- popular-pick icons: found like bar icons, cached briefly ---------- */
 // Kept for two weeks then dropped; an icon moves to the app itself once it's added.
@@ -1467,7 +1517,9 @@ async function loadPopIcons() {
   if (popIcons) return popIcons;
   const all = (await store.get(POP_KEY))[POP_KEY] || {};
   popIcons = {};
-  for (const [host, v] of Object.entries(all)) if (Date.now() - v.at < POP_TTL) popIcons[host] = v;
+  for (const [host, v] of Object.entries(all)) {
+    if (isPopCacheFresh(v, ICON_PIPELINE, POP_TTL)) popIcons[host] = v;
+  }
   if (Object.keys(popIcons).length !== Object.keys(all).length) savePopIcons();
   return popIcons;
 }
@@ -1476,8 +1528,8 @@ function savePopIcons() {
   popSaveTimer = setTimeout(() => store.set({ [POP_KEY]: popIcons }), 400);
 }
 const popSrc = (icon) => (icon.kind === 'remote' ? icon.url : icon.dataUrl);
-// A saved pick is reusable once it has a plain icon (nothing drawn behind it).
-const popFresh = (v) => v && Date.now() - v.at < POP_TTL && (v.icon?.kind === 'remote' || !!v.bare);
+// Cached popular-pick entries stay valid only for the current ICON_PIPELINE and TTL.
+const popFresh = (v) => isPopCacheFresh(v, ICON_PIPELINE, POP_TTL);
 const popPending = new Set();
 function queuePopIcon(name, url, host) {
   if (popPending.has(host)) return;
@@ -1490,14 +1542,14 @@ function pumpPop() {
     const [name, url, host] = popQueue.shift();
     if (popFresh(popIcons[host])) { popPending.delete(host); continue; }
     popRunning++;
-    resolveIcon(url, { brandfetchId: state.settings.brandfetchId, name, withBare: true })
+    resolveIcon(url, { brandfetchId: state.settings.brandfetchId, name })
       .then((res) => {
         if (res.source === 'letter') return;
-        const { bare, ...icon } = res;
-        popIcons[host] = { at: Date.now(), icon, bare: bare || '' };
+        const { bare: _bare, ...icon } = res;
+        popIcons[host] = { at: Date.now(), pv: ICON_PIPELINE, icon };
         savePopIcons();
         const img = $('#popGrid').querySelector(`[data-host="${host}"] img`);
-        if (img) { img.src = bare || popSrc(icon); img.parentElement.classList.add('full'); }
+        if (img) { img.src = popSrc(icon); img.parentElement.classList.add('full'); }
       })
       .catch(() => {})
       .finally(() => { popRunning--; popPending.delete(host); pumpPop(); });
@@ -1678,41 +1730,55 @@ $('#asAdd').addEventListener('submit', async (e) => {
 });
 
 async function renderPopular({ fan = false } = {}) {
+  const q = addQuery.trim().toLowerCase();
   const sets = $('#popSets');
   sets.innerHTML = '';
-  for (const [id, label] of [['chill', 'Chill picks'], ['work', 'Work picks']]) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = label;
-    b.setAttribute('aria-checked', String(popSet === id));
-    b.addEventListener('click', () => { if (popSet === id) return; popSet = id; renderPopular({ fan: true }); });
-    sets.append(b);
+  sets.hidden = !!q;
+  if (!q) {
+    for (const [id, label] of [['chill', 'Chill picks'], ['work', 'Work picks']]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.setAttribute('aria-checked', String(popSet === id));
+      b.addEventListener('click', () => { if (popSet === id) return; popSet = id; renderPopular({ fan: true }); });
+      sets.append(b);
+    }
   }
-  $('#popTitle').textContent = (modesOn() && state.settings.splitModes) ? `Popular apps · adding to ${profile().name}` : 'Popular apps';
+  const baseTitle = (modesOn() && state.settings.splitModes) ? `Popular apps · adding to ${profile().name}` : 'Popular apps';
+  $('#popTitle').textContent = q ? 'Matching apps' : baseTitle;
   const have = new Map(barApps().map((a) => [hostOf(a.url), a]));
   const cache = await loadPopIcons();
   const grid = $('#popGrid');
   grid.innerHTML = '';
-  grid.append(notesPopItem());
-  for (const [name, url] of POPULAR[popSet]) {
+  const showNotes = !q || 'notes'.includes(q);
+  if (showNotes) grid.append(notesPopItem());
+  const entries = filterPopularApps(POPULAR, popSet, q);
+  for (const [name, url] of entries) {
     const host = hostOf(url);
     const mine = have.get(host);
     const saved = cache[host];
-    const hit = saved?.bare ? { kind: 'data', dataUrl: saved.bare }
-      : mine?.icon ? { kind: 'remote', url: iconSrc(mine) } : saved?.icon;
+    const savedFresh = popFresh(saved);
+    const mineNeedsRefresh = mine ? needsIcon(mine) : true;
+    const hitUrl = resolvePickerDisplaySrc({
+      mine,
+      mineSrc: mine?.icon ? iconSrc(mine) : '',
+      mineNeedsRefresh,
+      savedFresh,
+      saved,
+    });
     const b = document.createElement('button');
     b.type = 'button';
     b.dataset.host = host;
     b.className = 'pop-item' + (have.has(host) ? ' added' : '');
     b.title = have.has(host) ? `Remove ${name} from your bar` : `Add ${name}`;
     b.setAttribute('aria-pressed', String(have.has(host)));
-    b.innerHTML = `<span class="pop-icon${hit ? ' full' : ''}"><img alt=""></span><span class="pop-name"></span><span class="pop-tick" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>`;
+    b.innerHTML = `<span class="pop-icon${hitUrl ? ' full' : ''}"><img alt=""></span><span class="pop-name"></span><span class="pop-tick" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>`;
     b.querySelector('.pop-name').textContent = name;
     const img = b.querySelector('img');
     img.referrerPolicy = 'strict-origin-when-cross-origin';
-    img.src = hit ? popSrc(hit) : `https://www.google.com/s2/favicons?domain=${host}&sz=64`;
+    img.src = hitUrl || `https://www.google.com/s2/favicons?domain=${host}&sz=64`;
     img.onerror = () => { img.onerror = null; img.parentElement.classList.add('full'); img.src = letterTile(name); };
-    if (!popFresh(saved)) queuePopIcon(name, url, host);
+    if (!savedFresh) queuePopIcon(name, url, host);
     b.addEventListener('click', async () => {
       if (b.classList.contains('added')) {
         // Ticked: untick to take it off the bar.
@@ -1727,7 +1793,7 @@ async function renderPopular({ fan = false } = {}) {
         return;
       }
       const app = { id: uid(), name, url, icon: null };
-      const cached = popIcons[host]?.icon;
+      const cached = popFresh(popIcons[host]) ? popIcons[host].icon : null;
       if (cached) await applyIcon(app, cached);
       barApps().push(app);
       popAnim(b, true);
@@ -1739,6 +1805,7 @@ async function renderPopular({ fan = false } = {}) {
     });
     grid.append(b);
   }
+  $('#popEmpty').hidden = showNotes || entries.length > 0;
   // Switching between Chill and Work picks: the new ones fan in.
   if (fan && !reducedMotion()) [...grid.children].forEach((el, i) => el.animate(
     [{ opacity: 0, transform: 'translateY(10px) scale(.94)' }, { opacity: 1, transform: 'none' }],
@@ -1780,6 +1847,7 @@ function notesPopItem() {
 }
 
 function renderWidgetCards() {
+  const q = addQuery.trim();
   const box = $('#widgetCards');
   box.innerHTML = '';
   let strip = $('#widgetPresetStrip');
@@ -1789,33 +1857,37 @@ function renderWidgetCards() {
     strip.className = 'as-preset-strip';
     box.before(strip);
   }
+  strip.hidden = !!q;
   strip.innerHTML = '';
-  const head = document.createElement('div');
-  head.className = 'as-preset-head';
-  head.innerHTML = '<span class="as-title">Presets</span>';
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'btn sm ghost';
-  saveBtn.textContent = 'Save current';
-  saveBtn.addEventListener('click', () => saveCurrentPreset());
-  head.append(saveBtn);
-  const pills = document.createElement('div');
-  pills.className = 'as-preset-pills';
-  for (const p of [...BUILTIN_PRESETS, ...(state.presets || [])]) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'as-preset-pill';
-    b.textContent = p.name;
-    b.title = p.builtIn ? `${p.description || p.name} (Built-in)` : `Custom preset (${(p.widgets || []).length} widgets)`;
-    b.addEventListener('click', async () => {
-      addSheet.close();
-      await applyWidgetPreset(p);
-    });
-    pills.append(b);
+  if (!q) {
+    const head = document.createElement('div');
+    head.className = 'as-preset-head';
+    head.innerHTML = '<span class="as-title">Presets</span>';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn sm ghost';
+    saveBtn.textContent = 'Save current';
+    saveBtn.addEventListener('click', () => saveCurrentPreset());
+    head.append(saveBtn);
+    const pills = document.createElement('div');
+    pills.className = 'as-preset-pills';
+    for (const p of [...BUILTIN_PRESETS, ...(state.presets || [])]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'as-preset-pill';
+      b.textContent = p.name;
+      b.title = p.builtIn ? `${p.description || p.name} (Built-in)` : `Custom preset (${(p.widgets || []).length} widgets)`;
+      b.addEventListener('click', async () => {
+        addSheet.close();
+        await applyWidgetPreset(p);
+      });
+      pills.append(b);
+    }
+    strip.append(head, pills);
   }
-  strip.append(head, pills);
 
-  for (const [type, t] of Object.entries(WIDGET_TYPES)) {
+  const entries = filterWidgetEntries(WIDGET_TYPES, q);
+  for (const [type, t] of entries) {
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'widget-card';
@@ -1830,6 +1902,7 @@ function renderWidgetCards() {
     });
     box.append(card);
   }
+  $('#widgetEmpty').hidden = entries.length > 0;
 }
 
 $('#addBtn').addEventListener('click', () => openAddSheet());
@@ -3995,4 +4068,34 @@ async function boot() {
     loadIcons([...(state.shared?.apps || []), ...state.profiles.flatMap((p) => p.apps || [])]); // folders in other spots catch up too
   });
 }
-boot();
+// If Lumina Tab can't start (saved data damaged in some unexpected way), show a way out instead of
+// a blank new tab: save a copy of what's there, or start fresh. Notes and wallpapers are kept.
+function showRecovery(err) {
+  note('Lumina Tab could not start', err);
+  if (document.getElementById('ltRecover')) return;
+  const box = document.createElement('div');
+  box.id = 'ltRecover';
+  box.className = 'lt-recover';
+  box.innerHTML = `<div class="lt-recover-card" role="alertdialog" aria-labelledby="ltRecoverTitle">
+      <h2 id="ltRecoverTitle">Lumina Tab couldn’t start</h2>
+      <p>Your saved setup looks damaged. You can save a copy of it, then start fresh. Your notes and wallpapers stay.</p>
+      <div class="lt-recover-btns"><button type="button" data-k="save">Save a copy</button><button type="button" class="primary" data-k="fresh">Start fresh</button></div>
+    </div>`;
+  box.querySelector('[data-k="save"]').addEventListener('click', async () => {
+    const all = await store.getAll().catch(() => ({}));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(all, null, 1)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'lumina-tab-damaged-setup.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  });
+  box.querySelector('[data-k="fresh"]').addEventListener('click', async () => {
+    const old = (await store.get('state').catch(() => ({}))).state;
+    await store.set({ 'broken:state': old ?? null, state: freshState() });
+    location.reload();
+  });
+  document.body.append(box);
+}
+
+boot().catch(showRecovery);

@@ -22,6 +22,21 @@ const KEY = 'upd:last';            // { at, latest, empty, releases } — the la
 const DISMISSED = 'upd:dismissed'; // the version whose notice you closed
 const DAY = 24 * 60 * 60 * 1000;
 
+/** True when u points to a .zip asset hosted under this repository's GitHub Releases. */
+export function isReleaseZip(u) {
+  if (typeof u !== 'string' || !u.startsWith(`${RELEASES_URL}/download/`)) return false;
+  try {
+    return /\.zip$/i.test(new URL(u).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** True when u points to this repository's GitHub Releases page or a specific release tag page. */
+export function isReleasePage(u) {
+  return typeof u === 'string' && (u === RELEASES_URL || u.startsWith(`${RELEASES_URL}/`));
+}
+
 /** The installed version, from the manifest. */
 export async function currentVersion() {
   try { if (globalThis.chrome?.runtime?.getManifest) return chrome.runtime.getManifest().version; } catch { /* not an extension page */ }
@@ -86,17 +101,36 @@ export class UpdateError extends Error {
 export function parseRelease(j) {
   const sem = parseSemver(j.tag_name);
   const assets = Array.isArray(j.assets) ? j.assets : [];
-  const luminaZip = assets.find((a) => /lumina.*\.zip$/i.test(a.name || ''))?.browser_download_url;
-  const anyZip = assets.find((a) => /\.zip$/i.test(a.name || ''))?.browser_download_url;
+  const luminaZip = assets.find((a) => /lumina.*\.zip$/i.test(a.name || '') && isReleaseZip(a.browser_download_url))?.browser_download_url;
+  const anyZip = assets.find((a) => /\.zip$/i.test(a.name || '') && isReleaseZip(a.browser_download_url))?.browser_download_url;
+  const notes = isReleasePage(j.html_url) ? j.html_url : RELEASES_URL;
   return {
     version: sem ? sem.version : String(j.tag_name || '').replace(/^v/i, '').trim(),
     validVersion: !!sem,
-    title: j.name || j.tag_name || '',
-    notes: j.html_url || RELEASES_URL,
-    download: luminaZip || anyZip || j.html_url || RELEASES_URL,
+    title: String(j.name || j.tag_name || '').slice(0, 120),
+    notes,
+    download: luminaZip || anyZip || notes,
     publishedAt: j.published_at || j.created_at || '',
     prerelease: !!j.prerelease || !!sem?.pre,
     at: Date.now(),
+  };
+}
+
+function cleanCachedRelease(rel) {
+  if (!rel || typeof rel !== 'object') return null;
+  const sem = parseSemver(rel.version);
+  if (!sem) return null;
+  const notes = isReleasePage(rel.notes) ? rel.notes : RELEASES_URL;
+  const download = isReleaseZip(rel.download) ? rel.download : (isReleasePage(rel.download) ? rel.download : notes);
+  return {
+    version: sem.version,
+    validVersion: true,
+    title: String(rel.title || `Lumina Tab ${sem.version}`).slice(0, 120),
+    notes,
+    download,
+    publishedAt: typeof rel.publishedAt === 'string' ? rel.publishedAt : '',
+    prerelease: !!rel.prerelease || !!sem.pre,
+    at: Number(rel.at) || 0,
   };
 }
 
@@ -162,10 +196,15 @@ export async function checkUpdateStatus({ force = false, ignoreDismissed = false
     return { status: 'empty', latest: null, releases: [], version: await currentVersion() };
   }
   const got = await store.get([KEY, DISMISSED]);
-  let latest = got[KEY]?.latest || null;
+  const at = Number(got[KEY]?.at) || 0;
   let empty = !!got[KEY]?.empty;
-  let releases = Array.isArray(got[KEY]?.releases) ? got[KEY].releases : (latest ? [latest] : []);
-  if (force || !got[KEY] || Date.now() - got[KEY].at > DAY) {
+  let latest = cleanCachedRelease(got[KEY]?.latest);
+  let releases = Array.isArray(got[KEY]?.releases)
+    ? got[KEY].releases.map(cleanCachedRelease).filter(Boolean)
+    : (latest ? [latest] : []);
+  // Reject missing, invalid, future-dated, or expired cache entries.
+  const stale = !got[KEY] || at <= 0 || at > Date.now() + 60000 || Date.now() - at > DAY || (!empty && !latest);
+  if (force || stale) {
     try {
       const res = await fetchReleases({ fetchImpl });
       latest = res.latest;

@@ -181,6 +181,44 @@ function stripSensitiveState(rawState) {
   return st;
 }
 
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const isValidApp = (a) => isObj(a) && typeof a.id === 'string' && typeof a.url === 'string';
+const isValidWidget = (w) => isObj(w) && typeof w.id === 'string' && typeof w.type === 'string';
+const isValidIconKey = (k, v) => /^icon:[\w-]{1,60}$/.test(k) && typeof v === 'string' && v.startsWith('data:image/') && v.length < 3e6;
+
+function validateBackupState(rawState) {
+  if (!isObj(rawState)) throw new Error('Backup data is missing valid state');
+  const st = stripSensitiveState(rawState);
+  if (!Array.isArray(st.profiles) || !st.profiles.length || st.profiles.length > 20) {
+    throw new Error('Backup data is missing valid profiles');
+  }
+  for (const p of st.profiles) {
+    if (!isObj(p) || typeof p.id !== 'string' || !p.id || p.id.length > 60) {
+      throw new Error('Backup contains an invalid profile');
+    }
+    if (p.apps != null && !Array.isArray(p.apps)) throw new Error('Backup contains invalid profile apps');
+    if (p.widgets != null && !Array.isArray(p.widgets)) throw new Error('Backup contains invalid profile widgets');
+    p.apps = (p.apps || []).filter(isValidApp);
+    p.widgets = (p.widgets || []).filter(isValidWidget);
+    if (typeof p.name !== 'string') p.name = p.id;
+  }
+  if (st.shared != null) {
+    if (!isObj(st.shared)) throw new Error('Backup contains invalid shared setup');
+    if (st.shared.apps != null && !Array.isArray(st.shared.apps)) throw new Error('Backup contains invalid shared apps');
+    if (st.shared.widgets != null && !Array.isArray(st.shared.widgets)) throw new Error('Backup contains invalid shared widgets');
+    st.shared.apps = (st.shared.apps || []).filter(isValidApp);
+    st.shared.widgets = (st.shared.widgets || []).filter(isValidWidget);
+  }
+  if (st.settings != null && !isObj(st.settings)) throw new Error('Backup contains invalid settings');
+  if (!st.profiles.some((p) => p.id === st.activeProfile)) st.activeProfile = st.profiles[0].id;
+  return st;
+}
+
+function normalizeNotesEntry(notes) {
+  if (!isObj(notes) || !Array.isArray(notes.list)) return null;
+  return { ...notes, list: notes.list.filter((n) => isObj(n) && typeof n.id === 'string') };
+}
+
 function summarizeData(storageData, wallpaperCount = 0, iconCount = 0) {
   const st = storageData?.state || {};
   const profiles = Array.isArray(st.profiles) ? st.profiles : [];
@@ -342,19 +380,27 @@ export async function parseBackupFile(file) {
     if (manifest?.format !== BACKUP_FORMAT || manifest?.version !== BACKUP_VERSION) {
       throw new Error(`Unsupported backup version (${manifest?.version ?? 'unknown'})`);
     }
-    if (!Array.isArray(data?.state?.profiles) || !data.state.profiles.length) {
-      throw new Error('Backup data is missing valid profiles');
-    }
+    if (!isObj(data)) throw new Error('Backup data is unreadable');
 
     const storageData = {};
     for (const [k, v] of Object.entries(data)) {
-      if (AUTH_PREFIX_RE.test(k)) continue;
-      storageData[k] = v;
+      if (AUTH_PREFIX_RE.test(k) || TRANSIENT_KEY_RE.test(k) || TRANSIENT_EXACT.has(k)) continue;
+      if (k === 'state') {
+        storageData.state = validateBackupState(v);
+      } else if (k === 'notes') {
+        const cleanNotes = normalizeNotesEntry(v);
+        if (cleanNotes) storageData.notes = cleanNotes;
+      } else if (k.startsWith('icon:')) {
+        if (isValidIconKey(k, v)) storageData[k] = v;
+      } else if (ALLOWED_LEGACY_PREFIX_RE.test(k)) {
+        storageData[k] = v;
+      }
     }
+    if (!storageData.state) throw new Error('Backup data is missing valid state');
 
     const iconAssets = manifest.assets?.icons || [];
     for (const ic of iconAssets) {
-      if (!ic?.storageKey?.startsWith('icon:')) throw new Error('Invalid icon asset key in manifest');
+      if (!ic?.storageKey || !/^icon:[\w-]{1,60}$/.test(ic.storageKey)) throw new Error('Invalid icon asset key in manifest');
       const bytes = assertAssetFile(files, ic, ic.storageKey);
       storageData[ic.storageKey] = bytesToDataUrl(bytes, ic.mime || 'image/png');
     }
@@ -395,20 +441,29 @@ export async function parseBackupFile(file) {
   } catch {
     throw new Error('That file is not a valid Lumina Tab backup');
   }
-  if (!Array.isArray(raw?.state?.profiles) || !raw.state.profiles.length) {
+  if (!isObj(raw) || !Array.isArray(raw?.state?.profiles) || !raw.state.profiles.length) {
     throw new Error('Backup file is missing Lumina Tab profiles');
   }
 
   const storageData = {};
   let iconCount = 0;
   for (const [k, v] of Object.entries(raw)) {
-    if (k === 'betterTab' || TRANSIENT_KEY_RE.test(k) || TRANSIENT_EXACT.has(k)) continue;
-    if (k === 'state' || k === 'notes' || ALLOWED_LEGACY_PREFIX_RE.test(k)) {
+    if (k === 'betterTab' || AUTH_PREFIX_RE.test(k) || TRANSIENT_KEY_RE.test(k) || TRANSIENT_EXACT.has(k)) continue;
+    if (k === 'state') {
+      storageData.state = validateBackupState(v);
+    } else if (k === 'notes') {
+      const cleanNotes = normalizeNotesEntry(v);
+      if (cleanNotes) storageData.notes = cleanNotes;
+    } else if (k.startsWith('icon:')) {
+      if (isValidIconKey(k, v)) {
+        storageData[k] = v;
+        iconCount++;
+      }
+    } else if (ALLOWED_LEGACY_PREFIX_RE.test(k)) {
       storageData[k] = v;
-      if (k.startsWith('icon:')) iconCount++;
     }
   }
-  storageData.state = stripSensitiveState(storageData.state);
+  if (!storageData.state) throw new Error('Backup file is missing Lumina Tab state');
 
   return {
     kind: 'legacy-json',

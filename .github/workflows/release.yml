@@ -56,7 +56,7 @@ jobs:
           VERSION=$(node -p "require('./manifest.json').version")
           ZIP_PATH="dist/Lumina-Tab-v${VERSION}.zip"
           unzip -t "$ZIP_PATH"
-          for req in manifest.json newtab.html styles.css engine.html engine.css LICENSE js/app.js js/backup.js js/presets.js js/updates.js js/widgets.js assets/icon128.png; do
+          for req in manifest.json newtab.html styles.css engine.html engine.css LICENSE js/app.js js/background.js js/backup.js js/icons.js js/picker-utils.js js/presets.js js/updates.js js/widgets.js assets/icon128.png; do
             unzip -l "$ZIP_PATH" | awk '{print $NF}' | grep -qx "$req" || { echo "::error::Missing $req in release archive"; exit 1; }
           done
 
