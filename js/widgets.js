@@ -1024,6 +1024,43 @@ function fmtHrs(min) {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
+/* ---------------- mode movement menu helpers ---------------- */
+
+/** Build a "Move to <Mode>" or "Move to…" menu item for other available modes, or null when none. */
+export function moveModeMenuItem(others) {
+  if (!others?.length) return null;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.setAttribute('role', 'menuitem');
+  if (others.length === 1) {
+    b.dataset.act = 'mode';
+    b.dataset.mode = others[0].id;
+    b.textContent = `Move to ${others[0].name}`;
+  } else {
+    b.dataset.act = 'move-to';
+    b.textContent = 'Move to…';
+  }
+  return b;
+}
+
+/** Replace a context menu's items with the target mode list in place, clamped to the viewport. */
+export function showMoveModeMenu(menuEl, others) {
+  menuEl.innerHTML = '<div class="ctx-title">Move to</div>';
+  for (const m of others) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.dataset.act = 'mode';
+    b.dataset.mode = m.id;
+    b.textContent = m.name;
+    menuEl.append(b);
+  }
+  const mw = menuEl.offsetWidth, mh = menuEl.offsetHeight;
+  menuEl.style.left = Math.max(8, Math.min(parseFloat(menuEl.style.left) || 8, innerWidth - mw - 8)) + 'px';
+  menuEl.style.top = Math.max(8, Math.min(parseFloat(menuEl.style.top) || 8, innerHeight - mh - 8)) + 'px';
+  menuEl.querySelector('[data-act="mode"]')?.focus();
+}
+
 /* ---------------- layer ---------------- */
 
 export function createWidgetLayer({ layer, getList, save, getBounds, getSettings, apps, modes }) {
@@ -2014,9 +2051,7 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     const folderFull = w.type === 'folder' && !w.data.compact && (w.data.ids || []).length >= folderCap(w.size);
     // Other modes: "Move to Work" when there's one, "Move to…" (then pick) when there are several.
     const others = modes?.others() || [];
-    const moveItem = others.length === 1
-      ? `<button type="button" role="menuitem" data-act="mode" data-mode="${others[0].id}"></button>`
-      : others.length > 1 ? '<button type="button" role="menuitem" data-act="move-to">Move to…</button>' : '';
+    const moveBtn = moveModeMenuItem(others);
     // Types with colours (sticky note): a row of swatches first.
     const colors = WIDGET_TYPES[w.type]?.colors;
     const swatches = colors ? '<div class="ctx-swatches" role="radiogroup" aria-label="Colour">'
@@ -2024,9 +2059,9 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
       + '</div><hr>' : '';
     ctxMenu.innerHTML = swatches + (folderFull ? '<button type="button" role="menuitem" data-act="add-app">Add app</button><hr>' : '')
       + (canEdit(WIDGET_TYPES[w.type]) ? '<button type="button" role="menuitem" data-act="edit">Settings</button>' : '')
-      + '<button type="button" role="menuitem" data-act="settings">Appearance</button>' + moveItem
+      + '<button type="button" role="menuitem" data-act="settings">Appearance</button>'
       + '<hr><button type="button" role="menuitem" data-act="remove" class="danger">Remove widget</button>';
-    if (others.length === 1) ctxMenu.querySelector('[data-act="mode"]').textContent = `Move to ${others[0].name}`;
+    if (moveBtn) ctxMenu.querySelector('hr:last-of-type').before(moveBtn);
     ctxMenu.hidden = false;
     const mw = ctxMenu.offsetWidth, mh = ctxMenu.offsetHeight;
     ctxMenu.style.left = Math.min(e.clientX, innerWidth - mw - 8) + 'px';
@@ -2048,16 +2083,7 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     }
     if (act === 'move-to') {
       // Swap the menu for the list of modes, in place.
-      ctxMenu.innerHTML = '<div class="ctx-title">Move to</div>';
-      for (const m of modes.others()) {
-        const b = document.createElement('button');
-        b.type = 'button'; b.setAttribute('role', 'menuitem');
-        b.dataset.act = 'mode'; b.dataset.mode = m.id; b.textContent = m.name;
-        ctxMenu.append(b);
-      }
-      const mh = ctxMenu.offsetHeight;
-      ctxMenu.style.top = Math.max(8, Math.min(parseFloat(ctxMenu.style.top), innerHeight - mh - 8)) + 'px';
-      ctxMenu.querySelector('[data-act="mode"]')?.focus();
+      showMoveModeMenu(ctxMenu, modes.others());
       return;
     }
     closeCtx();
@@ -2150,7 +2176,26 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
       },
       /** Pixel top-left of a cell. */
       px: (cell) => cellPx(g, cell),
-      show(on) { layer.classList.toggle('moving', on); layer.classList.toggle('grid-mode', on); cellsEl.classList.toggle('on', on); },
+      /** Show or hide the grid, the same way moving a widget does. (grid-mode is the layer's own state, set by
+          render(), so it is left alone: turning it off here would hide the grid from later widget moves.) */
+      show(on) {
+        layer.classList.toggle('moving', on);
+        layer.classList.toggle('grid-mode', gridOn());
+        if (on) {
+          slot.style.width = (cw * g.pitch - g.gap) + 'px';
+          slot.style.height = (ch * g.pitchY - g.gapY) + 'px';
+        } else slot.classList.remove('on');
+      },
+      /** While it is carried: light the cells around the pointer and mark the cell it would settle in.
+          (px, py) is the clock's top-left. Returns that cell, or null when nothing is free. */
+      track(clientX, clientY, px, py) {
+        cellsEl.style.setProperty('--mx', clientX - g.left + 'px');
+        cellsEl.style.setProperty('--my', clientY - g.top + 'px');
+        const at = this.snap(px, py);
+        slot.classList.toggle('on', !!at);
+        if (at) slot.style.transform = `translate(${at.x}px, ${at.y}px)`;
+        return at;
+      },
     };
   }
 

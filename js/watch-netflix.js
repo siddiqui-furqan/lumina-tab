@@ -27,7 +27,8 @@
       W.put({ [ART_KEY]: art });
     }
   }
-  setInterval(learnArt, 4000);
+  learnArt();
+  W.onDomChange(learnArt);
 
   // Remember the title whenever the player overlay shows it.
   function readOverlay() {
@@ -39,7 +40,7 @@
     const rest = [...box.querySelectorAll('span')].map((s) => W.clean(s.textContent)).filter(Boolean).join(' ');
     if (show) seen.set(id, { title: show, ep: rest });
   }
-  setInterval(readOverlay, 1000);
+  W.whilePlaying(readOverlay, 1000);
 
   W.start({
     service: 'netflix',

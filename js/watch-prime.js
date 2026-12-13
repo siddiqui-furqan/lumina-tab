@@ -167,16 +167,26 @@
     }
   }
 
-  // Warm up artwork as soon as you land on a title's page.
+  // Warm up artwork as soon as you land on a title's page. Prime Video changes title without reloading,
+  // so the path is checked when the page changes (not on a timer), and saves run only while video plays.
   let lastPath = '';
-  setInterval(() => {
+  const checkPath = () => {
     if (location.pathname !== lastPath) {
       lastPath = location.pathname;
       infoForPath(lastPath);
     }
-    const v = mainVideo();
-    if (v && !v.paused) save();
-  }, 2000);
+  };
+  checkPath();
+  const anyPlaying = () => { for (const v of document.querySelectorAll('video')) if (!v.paused && !v.ended) return true; return false; };
+  let saveTimer = null;
+  const stopSaving = () => { if (saveTimer) { clearInterval(saveTimer); saveTimer = null; } };
+  const savingTick = () => { if (anyPlaying()) { checkPath(); if (mainVideo()) save(); } else stopSaving(); };
+  const startSaving = () => { if (!saveTimer) saveTimer = setInterval(savingTick, 2000); };
+  for (const ev of ['playing', 'play']) document.addEventListener(ev, (e) => { if (e.target instanceof HTMLVideoElement) startSaving(); }, true);
+  for (const ev of ['pause', 'ended', 'emptied', 'abort']) document.addEventListener(ev, (e) => { if (e.target instanceof HTMLVideoElement && !anyPlaying()) stopSaving(); }, true);
+  if (anyPlaying()) startSaving();
+  new MutationObserver(() => { clearTimeout(checkPath.t); checkPath.t = setTimeout(checkPath, 600); })
+    .observe(document.documentElement, { childList: true, subtree: true });
 
   // media events don't bubble, so listen in the capture phase
   for (const ev of ['playing', 'pause', 'ended', 'seeked', 'loadedmetadata']) {

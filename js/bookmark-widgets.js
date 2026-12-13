@@ -1,14 +1,9 @@
-// Two widgets built on the browser's own bookmarks and tab groups. Nothing leaves the browser.
+// The Bookmarks widget: the folders on your Bookmarks bar. Click one to see its links, or open it as a
+// tab group in one click. Open folders are marked when a Chrome tab group with the same name is open.
+// The widget never edits bookmarks (manage folders in Chrome's bookmark manager).
 //
-//  Bookmark folders  the folders on the Bookmarks bar. Click one to see its links, or open it as
-//                    a tab group in one click.
-//  Tab groups        the tab groups open now (with their tabs; the one you're on is lit) and your
-//                    bookmark folders that aren't open yet. Click to open or switch to a group.
-//
-// The widget never closes groups or edits bookmarks. Close a group from Chrome (right-click the
-// group, then Close), and manage folders in Chrome's bookmark manager.
-//
-// Permissions: bookmarks, tabs, tabGroups. Storage holds only a cache of the folder list.
+// Permissions: bookmarks (folder list), tabs and tabGroups (open-state marks, switching to and opening
+// groups). Storage holds only a cache of the folder list.
 
 const GROUP_COLORS = {
   grey: '#9aa0aa', blue: '#5b8cff', red: '#ff6b6b', yellow: '#f2c14e', green: '#4fc78f',
@@ -16,15 +11,14 @@ const GROUP_COLORS = {
 };
 const COLOR_ORDER = Object.keys(GROUP_COLORS);
 const CACHE_KEY = 'bm:folders';
-const MAX_TABS = 5;  // tab rows on an open card before "+N more"
 const MAX_ICONS = 5; // favicons in a strip
 
-const DEFAULTS = { layout: 'grid', cols: 'auto', icons: 'md', style: 'glass', showIcons: true, showCount: true, showClosed: true, sort: 'bar' };
+const DEFAULTS = { layout: 'grid', cols: 'auto', icons: 'md', style: 'glass', showIcons: true, showCount: true, sort: 'bar' };
 const LAYOUTS = [['bar', 'Bar'], ['grid', 'Grid'], ['list', 'List'], ['tiles', 'Tiles'], ['compact', 'Compact']];
-const SORTS = [['bar', 'Bar order'], ['az', 'A to Z'], ['za', 'Z to A']];
 const COLUMNS = [['auto', 'Auto'], ['2', '2'], ['3', '3'], ['4', '4']];
 const ICON_SIZES = [['sm', 'Small'], ['md', 'Medium'], ['lg', 'Large']];
 const STYLES = [['glass', 'Glass'], ['solid', 'Solid'], ['outline', 'Outline']];
+const SORTS = [['bar', 'Bar order'], ['az', 'A to Z'], ['za', 'Z to A']];
 
 const live = new Map();     // widget body -> draw()
 const byWidget = new Map(); // widget id -> { draw, save }
@@ -67,11 +61,12 @@ function injectStyles() {
 
     /* grids per layout */
     .bx-grid { display: grid; gap: var(--gap); align-content: start; }
-    .bx.bx-c-auto .bx-grid { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
+    /* The minimum column never asks for more than the widget has: a 2-wide widget is narrower than 168px. */
+    .bx.bx-c-auto .bx-grid { grid-template-columns: repeat(auto-fill, minmax(min(168px, 100%), 1fr)); }
     .bx.bx-c-2 .bx-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .bx.bx-c-3 .bx-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .bx.bx-c-4 .bx-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    .bx.bx-l-tiles.bx-c-auto .bx-grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
+    .bx.bx-l-tiles.bx-c-auto .bx-grid { grid-template-columns: repeat(auto-fill, minmax(min(112px, 100%), 1fr)); }
     .bx.bx-l-list .bx-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
     .bx.bx-l-compact .bx-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; }
     .bx.bx-l-bar .bx-grid { display: flex; flex-wrap: nowrap; align-items: stretch; gap: 8px; height: 100%; overflow-x: auto; overflow-y: hidden;
@@ -118,17 +113,6 @@ function injectStyles() {
     .bx-icons img:first-child { margin-left: 0; }
     .bx-icons .bx-more { margin-left: 8px; font-size: 11.5px; color: var(--mu); }
 
-    /* tabs of an open group */
-    .bx-tabs { display: flex; flex-direction: column; gap: 2px; margin: 0 -6px -4px; }
-    .bx-row { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border: 0; border-radius: 9px; background: transparent;
-      color: var(--fg); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; min-width: 0; }
-    .bx-row:hover { background: rgba(255,255,255,.08); }
-    .bx-row:focus-visible { outline: 2px solid var(--c); outline-offset: -2px; }
-    .bx-row.is-current { background: color-mix(in srgb, var(--c) 26%, transparent); font-weight: 600; }
-    .bx-row img { width: 16px; height: 16px; border-radius: 4px; flex: none; }
-    .bx-row span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bx-more-row { padding: 4px 8px; font-size: 11.5px; color: var(--mu); }
-
     /* Grid: the default. Folder cards in the Bookmark folders widget get a folder tab. */
     .bx.bx-f .bx-card { overflow: visible; margin-top: 10px; border-radius: 6px var(--r) var(--r) var(--r); }
     .bx.bx-f .bx-card::after { content: ""; position: absolute; left: -1px; top: -10px; width: 40%; height: 11px; border: 1px solid var(--line);
@@ -138,8 +122,10 @@ function injectStyles() {
     /* List: one row per item */
     .bx.bx-l-list .bx-card { flex-direction: row; align-items: center; gap: 12px; padding: 10px 14px; }
     .bx.bx-l-list .bx-head { flex: 1; }
-    .bx.bx-l-list .bx-meta { flex: none; }
-    .bx.bx-l-list .bx-tabs { display: none; }
+    .bx.bx-l-list .bx-meta { flex: 0 1 auto; min-width: 0; }
+    .bx.bx-l-list .bx-card { container-type: inline-size; }
+    @container (max-width: 200px) { .bx.bx-l-list .bx-icons { display: none; } }
+    @container (max-width: 260px) { .bx.bx-l-list .bx-icons img:nth-child(n+3), .bx.bx-l-list .bx-icons .bx-more { display: none; } .bx.bx-l-list .bx-badge { display: none; } }
     .bx.bx-f.bx-l-list .bx-card { margin-top: 0; border-radius: var(--r); }
     .bx.bx-f.bx-l-list .bx-card::after { display: none; }
 
@@ -153,17 +139,16 @@ function injectStyles() {
     .bx.bx-l-tiles .bx-icons { display: grid; grid-template-columns: repeat(2, var(--ic)); gap: 6px; justify-content: center; }
     .bx.bx-l-tiles .bx-icons img { margin: 0; box-shadow: none; }
     .bx.bx-l-tiles .bx-icons img:nth-child(n+5), .bx.bx-l-tiles .bx-icons .bx-more { display: none; }
-    .bx.bx-l-tiles .bx-tabs { display: none; }
     .bx.bx-f.bx-l-tiles .bx-card { margin-top: 0; border-radius: var(--r); }
     .bx.bx-f.bx-l-tiles .bx-card::after { display: none; }
 
     /* Compact: pills that wrap */
-    .bx.bx-l-compact .bx-card { flex-direction: row; align-items: center; gap: 8px; padding: 6px 13px 6px 11px; border-radius: 999px; }
+    .bx.bx-l-compact .bx-card { flex-direction: row; align-items: center; gap: 8px; padding: 6px 13px 6px 11px; border-radius: 999px; max-width: 100%; }
     .bx.bx-l-compact .bx-card::before { display: none; }
     .bx.bx-l-compact .bx-head { gap: 7px; }
-    .bx.bx-l-compact .bx-name { flex: none; max-width: 220px; font-size: 13px; }
+    .bx.bx-l-compact .bx-name { flex: 0 1 auto; max-width: 220px; font-size: 13px; }
     .bx.bx-l-compact .bx-meta { display: contents; }
-    .bx.bx-l-compact .bx-badge, .bx.bx-l-compact .bx-icons, .bx.bx-l-compact .bx-tabs { display: none; }
+    .bx.bx-l-compact .bx-badge, .bx.bx-l-compact .bx-icons { display: none; }
     .bx.bx-l-compact .bx-count { font-size: 11.5px; margin-left: 0; }
     .bx.bx-f.bx-l-compact .bx-card { margin-top: 0; }
     .bx.bx-f.bx-l-compact .bx-card::after { display: none; }
@@ -180,12 +165,14 @@ function injectStyles() {
     .bx.bx-l-bar .bx-icons { grid-column: 1 / 3; grid-row: 2; min-width: 0; overflow: hidden; }
     .bx.bx-l-bar .bx-icons img { width: calc(var(--ic) * .85); height: calc(var(--ic) * .85); }
     .bx.bx-l-bar .bx-count { grid-column: 3; grid-row: 2; justify-self: end; font-size: 11.5px; margin-left: 0; }
-    .bx.bx-l-bar .bx-tabs { display: none; }
     .bx.bx-f.bx-l-bar .bx-card { margin-top: 0; overflow: hidden; }
     .bx.bx-f.bx-l-bar .bx-card::after { display: none; }
 
     /* a narrow grid card drops its state badge so the name keeps room */
     .bx.bx-l-grid .bx-card { container-type: inline-size; }
+    /* A narrow grid card keeps the first three favicons; the count still gives the full number of tabs or links. */
+    @container (max-width: 175px) { .bx.bx-l-grid .bx-icons img:nth-child(n+4), .bx.bx-l-grid .bx-icons .bx-more { display: none; } }
+    .bx-meta .bx-icons { min-width: 0; overflow: hidden; }
     @container (max-width: 200px) { .bx.bx-l-grid .bx-badge { display: none; } }
 
     /* buttons */
@@ -219,16 +206,6 @@ function injectStyles() {
       .bx-pop-titles b { font-size: 13px; }
     }
 
-    /* Lumina-managed saved groups: dashed outline and their own actions, so they never look native */
-    .bx-card.is-saved { border-style: dashed; border-color: color-mix(in srgb, var(--c) 55%, var(--line)); background: rgba(255,255,255,.03); cursor: default; }
-    .bx-card.is-saved:hover { transform: none; }
-    .bx-card.is-saved::before { opacity: .5; }
-    .bx-badge-saved { background: transparent; color: var(--mu); box-shadow: inset 0 0 0 1px var(--line); }
-    .bx-save-actions { display: flex; align-items: center; gap: 8px; margin-top: auto; }
-    .bx-save-actions .bx-btn { padding: 5px 12px; font-size: 12px; }
-    .bx-link { border: 0; background: none; padding: 4px 2px; font: inherit; font-size: 12px; color: var(--mu); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-    .bx-link:hover { color: var(--fg); }
-
     /* empty and unavailable */
     .bx-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
       padding: 16px; text-align: center; color: var(--mu); font-size: 13px; line-height: 1.5; }
@@ -255,13 +232,19 @@ async function bookmarkFolders() {
 const flatLinks = (f) => [...f.links, ...f.subs.flatMap(flatLinks)];
 
 async function openGroups() {
-  // Every group in every normal window the extension can see (collapsed and inactive ones included).
-  // Tabs are read with the same call, so each group lists its own tabs and counts are exact.
-  const [groups, tabs, current] = await Promise.all([
+  // Every group in every normal window (collapsed and inactive ones included). Tabs come from the same call.
+  const [queried, tabs, current] = await Promise.all([
     chrome.tabGroups.query({}),
     chrome.tabs.query({}),
     chrome.windows.getCurrent().catch(() => ({ id: -1 })),
   ]);
+  // query() is the source. A group a tab points at but query() didn't return is looked up by id once.
+  const groups = [...queried];
+  const known = new Set(groups.map((g) => g.id));
+  const missing = [...new Set(tabs.map((t) => t.groupId))].filter((id) => id >= 0 && !known.has(id));
+  for (const id of missing) {
+    try { groups.push(await chrome.tabGroups.get(id)); } catch { /* closed in the meantime */ }
+  }
   return groups.map((g) => {
     const members = tabs.filter((t) => t.groupId === g.id);
     return {
@@ -271,7 +254,7 @@ async function openGroups() {
       colourName: g.color,
       windowId: g.windowId,
       here: g.windowId === current.id,
-      active: members.some((t) => t.active),
+      active: members.some((t) => t.active && t.windowId === current.id), // the tab you are looking at
       tabs: members.map((t) => ({ id: t.id, windowId: t.windowId, title: t.title || t.url || 'Tab', url: t.url || '', active: t.active })),
     };
   }).sort((a, b) => (b.here - a.here) || (b.active - a.active));
@@ -288,60 +271,9 @@ function folderItem(f, i, group) {
     tabs: group ? group.tabs : [],
   };
 }
-const groupItem = (g) => ({
-  key: 'g' + g.id, title: g.title, colour: g.colour, colourName: g.colourName, tabs: g.tabs,
-  state: g.active ? 'active' : 'open', total: g.tabs.length, links: [],
-});
-
 async function folderItems() {
   const [folders, groups] = await Promise.all([bookmarkFolders(), openGroups()]);
   return folders.map((f, i) => folderItem(f, i, groups.find((g) => g.title === f.title)));
-}
-
-/** Real Chrome tab groups only (chrome.tabGroups + chrome.tabs). Bookmark folders are never read here. */
-async function tabGroupItems(showClosed, sort = 'bar') {
-  const items = (await openGroups()).map(groupItem);
-  if (sort === 'az' || sort === 'za') {
-    const dir = sort === 'az' ? 1 : -1;
-    return items.sort((a, b) => dir * a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }));
-  }
-  const rank = { active: 0, open: 1, closed: 2 };
-  return items.sort((a, b) => rank[a.state] - rank[b.state]); // stable: bar order within each rank
-}
-
-/* ---------- Lumina-managed saved groups ----------
-   Chrome's extension API does not expose its own saved (closed) tab groups, and recently closed
-   sessions don't carry group metadata, so Lumina keeps its own snapshots. A snapshot is made only
-   when you press "Save" on an open group, and a snapshot is removed only when you press "Remove". */
-const SAVED_KEY = 'tg:saved'; // [{ id, title, colourName, urls: [], savedAt }]
-
-async function savedGroups() {
-  try { return (await chrome.storage.local.get(SAVED_KEY))[SAVED_KEY] || []; } catch { return []; }
-}
-async function saveSnapshot(group) {
-  const list = await savedGroups();
-  const entry = {
-    id: 'sv_' + Math.random().toString(36).slice(2, 10),
-    title: group.title,
-    colourName: group.colourName || 'blue',
-    urls: group.tabs.map((t) => t.url).filter((u) => /^https?:/i.test(u)),
-    savedAt: Date.now(),
-  };
-  await chrome.storage.local.set({ [SAVED_KEY]: [...list, entry] });
-  return entry;
-}
-async function removeSnapshot(id) {
-  const list = await savedGroups();
-  await chrome.storage.local.set({ [SAVED_KEY]: list.filter((s) => s.id !== id) });
-}
-/** Restore a snapshot as a new Chrome tab group (real tabs, really grouped). */
-async function restoreSnapshot(entry) {
-  if (!entry.urls.length) return;
-  const win = await chrome.windows.getCurrent();
-  const made = [];
-  for (const [i, url] of entry.urls.entries()) made.push(await chrome.tabs.create({ url, windowId: win.id, active: i === 0 }));
-  const gid = await chrome.tabs.group({ tabIds: made.map((t) => t.id), createProperties: { windowId: win.id } });
-  await chrome.tabGroups.update(gid, { title: entry.title, color: entry.colourName, collapsed: false });
 }
 
 /* ---------- actions (open and focus only) ---------- */
@@ -375,8 +307,8 @@ async function openAsGroup(item) {
 
 /* ---------- rendering ---------- */
 
-function frameClasses(w, folderMode) {
-  return ['bx', `bx-l-${opt(w, 'layout')}`, `bx-c-${opt(w, 'cols')}`, `bx-i-${opt(w, 'icons')}`, `bx-s-${opt(w, 'style')}`,
+function frameClasses(w, folderMode, layout = opt(w, 'layout')) {
+  return ['bx', `bx-l-${layout}`, `bx-c-${opt(w, 'cols')}`, `bx-i-${opt(w, 'icons')}`, `bx-s-${opt(w, 'style')}`,
     opt(w, 'showCount') ? '' : 'bx-nocount', folderMode ? 'bx-f' : ''].filter(Boolean).join(' ');
 }
 
@@ -417,47 +349,6 @@ function card(item, ctx) {
   }
   if (opt(w, 'showCount')) meta.append(el('span', 'bx-count', countText(item)));
   if (meta.childNodes.length) c.append(meta);
-
-  // An open group lists its tabs; the one you're on is lit. (Only the Grid and Tiles layouts show this.)
-  if (isOpen && !folderMode) {
-    const rows = el('div', 'bx-tabs');
-    item.tabs.slice(0, MAX_TABS).forEach((t) => {
-      const r = el('button', 'bx-row' + (t.active ? ' is-current' : ''));
-      r.type = 'button';
-      r.title = t.title;
-      if (t.url) r.append(favImg(t.url));
-      r.append(el('span', '', t.title));
-      r.addEventListener('click', (e) => { e.stopPropagation(); focusTab(t); });
-      rows.append(r);
-    });
-    if (item.tabs.length > MAX_TABS) rows.append(el('div', 'bx-more-row', `+${item.tabs.length - MAX_TABS} more`));
-    c.append(rows);
-  }
-
-  // Lumina's own saved snapshot: a dashed outline and its own actions, never mistaken for a native group.
-  if (state === 'saved') {
-    c.classList.add('is-saved');
-    head.querySelector('.bx-badge')?.remove();
-    head.append(el('span', 'bx-badge bx-badge-saved', 'Saved'));
-    const actions = el('div', 'bx-save-actions');
-    const restore = el('button', 'bx-btn', 'Restore'); restore.type = 'button';
-    restore.title = 'Open these tabs as a new Chrome tab group';
-    restore.addEventListener('click', (e) => { e.stopPropagation(); ctx.onRestore(item); });
-    const remove = el('button', 'bx-link', 'Remove'); remove.type = 'button';
-    remove.title = 'Delete this saved copy (open groups are not affected)';
-    remove.addEventListener('click', (e) => { e.stopPropagation(); ctx.onRemoveSaved(item); });
-    actions.append(restore, remove);
-    c.append(actions);
-    c.removeAttribute('role'); c.tabIndex = -1;
-    return c;
-  }
-  // An open group can be saved as a snapshot (Lumina's own copy, separate from Chrome).
-  if (isOpen && !folderMode) {
-    const save = el('button', 'bx-link', 'Save copy'); save.type = 'button';
-    save.title = 'Keep a copy of this group’s tabs in Lumina Tab';
-    save.addEventListener('click', (e) => { e.stopPropagation(); ctx.onSaveOpen(item); });
-    c.append(el('div', 'bx-save-actions', '')).lastChild.append(save);
-  }
 
   const activate = () => onActivate(item);
   c.addEventListener('click', activate);
@@ -541,7 +432,7 @@ function setOpt(w, key, v) {
   h?.draw?.();
 }
 
-function appearance(w, { closedToggle = false } = {}) {
+function appearance(w) {
   const items = [
     { label: 'Layout', choice: LAYOUTS, get: () => opt(w, 'layout'), set: (v) => setOpt(w, 'layout', v) },
     { label: 'Columns', hint: 'Grid and Tiles', choice: COLUMNS, get: () => opt(w, 'cols'), set: (v) => setOpt(w, 'cols', v) },
@@ -549,11 +440,16 @@ function appearance(w, { closedToggle = false } = {}) {
     { label: 'Card style', choice: STYLES, get: () => opt(w, 'style'), set: (v) => setOpt(w, 'style', v) },
     { label: 'Show icons', get: () => opt(w, 'showIcons'), set: (v) => setOpt(w, 'showIcons', v) },
     { label: 'Show counts', get: () => opt(w, 'showCount'), set: (v) => setOpt(w, 'showCount', v) },
+    { label: 'Sort by', choice: SORTS, get: () => opt(w, 'sort'), set: (v) => setOpt(w, 'sort', v) },
   ];
-  if (closedToggle) {
-    items.push({ label: 'Sort by', choice: SORTS, get: () => opt(w, 'sort'), set: (v) => setOpt(w, 'sort', v) });
-  }
   return items;
+}
+
+/** Folders in the chosen order. "bar" keeps the Bookmarks bar order. */
+function sortItems(list, sort) {
+  if (sort !== 'az' && sort !== 'za') return list;
+  const dir = sort === 'az' ? 1 : -1;
+  return [...list].sort((a, b) => dir * a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }));
 }
 
 function unavailable(body, what) {
@@ -566,29 +462,31 @@ function ensureListening() {
   if (listening || !hasApi()) return;
   listening = true;
   let timer = null;
-  const refreshAll = () => {
+  const refresh = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
       for (const [body, fn] of live) {
         if (!body.isConnected) live.delete(body);
         else fn();
       }
-    }, 80);
+    }, 120);
   };
-  for (const ev of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onUpdated, chrome.tabs.onMoved,
-    chrome.tabs.onActivated, chrome.tabs.onAttached, chrome.tabs.onDetached,
+  // Open-state marks depend on tabs joining or leaving groups, group names and colours, and the active tab.
+  // Loading and favicon updates are ignored (onUpdated fires for them constantly).
+  chrome.tabs.onCreated.addListener(refresh);
+  chrome.tabs.onRemoved.addListener(refresh);
+  chrome.tabs.onUpdated.addListener((id, change) => { if (change.groupId !== undefined) refresh(); });
+  for (const ev of [chrome.tabs.onMoved, chrome.tabs.onActivated, chrome.tabs.onAttached, chrome.tabs.onDetached,
     chrome.tabGroups.onCreated, chrome.tabGroups.onUpdated, chrome.tabGroups.onRemoved, chrome.tabGroups.onMoved,
     chrome.bookmarks.onCreated, chrome.bookmarks.onRemoved, chrome.bookmarks.onChanged,
     chrome.bookmarks.onMoved, chrome.bookmarks.onChildrenReordered]) {
-    ev?.addListener(refreshAll);
+    ev?.addListener(refresh);
   }
 }
 
 /* ---------- the two widgets ---------- */
 
 const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
-const ICON_GROUPS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><rect x="3" y="5" width="8" height="6" rx="2"/><rect x="13" y="5" width="8" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>';
-
 export const bookmarkWidgets = {
   bookmarkfolders: {
     name: 'Bookmark folders',
@@ -618,7 +516,7 @@ export const bookmarkWidgets = {
       };
 
       async function draw() {
-        items = await folderItems();
+        items = sortItems(await folderItems(), opt(w, 'sort'));
         chrome.storage.local.set({ [CACHE_KEY]: items.map((i) => i.folder) }).catch(() => {});
         paint(root, w, items, ctx);
       }
@@ -628,7 +526,7 @@ export const bookmarkWidgets = {
       chrome.storage.local.get(CACHE_KEY).then((c) => {
         const cached = c[CACHE_KEY];
         if (cached?.length && !items.length) {
-          items = cached.map((f, i) => folderItem(f, i, null));
+          items = sortItems(cached.map((f, i) => folderItem(f, i, null)), opt(w, 'sort'));
           paint(root, w, items, ctx);
         }
       }).catch(() => {});
@@ -638,48 +536,4 @@ export const bookmarkWidgets = {
     },
   },
 
-  tabgroups: {
-    name: 'Tab groups',
-    description: 'Your open Chrome tab groups, with their tabs. The group you are on is lit. Click a group to switch to it.',
-    icon: ICON_GROUPS,
-    size: '2x4',
-    sizes: ['2x2', '2x4', '4x2', '4x4', 'full'],
-    theme: {},
-    create: () => ({}),
-    settings: (w) => appearance(w, { closedToggle: true }),
-    mount(body, w, api) {
-      injectStyles();
-      body.classList.add('bx-body');
-      if (!hasApi()) return unavailable(body, 'Tab groups');
-      const root = el('div', 'bx-root');
-      body.append(root);
-      const ctx = {
-        folderMode: false, w,
-        emptyTitle: 'No tab groups open', emptyBody: 'Right-click a tab in Chrome and choose Add tab to group. Open groups appear here.',
-        setCount: (t) => api.setCount(t),
-        countLabel: (list) => plural(list.length, 'group'),
-        onActivate: (item) => (item.state === 'saved' ? null : focusGroup(item)),
-        onClose: () => {},
-        // Saved groups: restore as a new Chrome group, or remove the snapshot. Open groups: save a snapshot.
-        onRestore: async (item) => { const s = (await savedGroups()).find((x) => x.id === item.key); if (s) await restoreSnapshot(s); },
-        onRemoveSaved: async (item) => { await removeSnapshot(item.key); draw(); },
-        onSaveOpen: async (item) => { await saveSnapshot(item); draw(); },
-      };
-
-      async function draw() {
-        const open = await tabGroupItems(false, opt(w, 'sort'));
-        // Lumina's own saved snapshots come after the open groups, always visibly marked as saved.
-        const saved = (await savedGroups()).map((s) => ({
-          key: s.id, title: s.title, colour: GROUP_COLORS[s.colourName] || GROUP_COLORS.blue, colourName: s.colourName,
-          tabs: [], links: s.urls.map((url) => ({ url, title: url })), total: s.urls.length, state: 'saved',
-        }));
-        paint(root, w, [...open, ...saved], ctx);
-      }
-
-      byWidget.set(w.id, { draw, save: api.save });
-      live.set(body, draw);
-      ensureListening();
-      draw();
-    },
-  },
 };

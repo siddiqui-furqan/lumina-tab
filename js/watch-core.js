@@ -54,6 +54,29 @@
     return best;
   }
 
+  /* Timers run only when they have something to do. Sites are watched while a video plays, and the
+     page is scanned when its DOM changes (a debounced observer), never on a fixed interval. */
+  const anyPlaying = () => { for (const v of document.querySelectorAll('video')) if (!v.paused && !v.ended) return true; return false; };
+  /** Calls fn every ms, but only while some video on the page is playing. Starts on play, stops on pause. */
+  function whilePlaying(fn, ms) {
+    let timer = null;
+    const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+    const tick = () => { if (anyPlaying()) fn(); else stop(); };
+    const start = () => { if (!timer) timer = setInterval(tick, ms); };
+    for (const ev of ['playing', 'play']) document.addEventListener(ev, (e) => { if (e.target instanceof HTMLVideoElement) start(); }, true);
+    for (const ev of ['pause', 'ended', 'emptied', 'abort']) document.addEventListener(ev, (e) => { if (e.target instanceof HTMLVideoElement && !anyPlaying()) stop(); }, true);
+    if (anyPlaying()) start();
+    return stop;
+  }
+  /** Calls fn after the page has been quiet for `wait` ms following DOM changes. Not called on a timer. */
+  function onDomChange(fn, wait = 600) {
+    let t = null;
+    const run = () => { t = null; try { fn(); } catch { /* the page changed under us */ } };
+    const ob = new MutationObserver(() => { if (!t) t = setTimeout(run, wait); });
+    ob.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'alt', 'aria-label'] });
+    return ob;
+  }
+
   /**
    * adapter: {
    *   service, settingKey, minLength,
@@ -99,7 +122,7 @@
       }
     }
 
-    setInterval(() => { const v = adapter.video(); if (v && !v.paused) save(); }, 2000);
+    whilePlaying(() => save(), 2000);
     for (const ev of ['playing', 'pause', 'ended', 'seeked']) {
       document.addEventListener(ev, (e) => { if (e.target instanceof HTMLVideoElement) setTimeout(() => save(true), 300); }, true);
     }
@@ -107,5 +130,5 @@
     window.addEventListener('pagehide', () => save(true));
   }
 
-  window.BetterTabWatch = { start, parseEpisode, freshMeta, longestPlaying, clean, norm, alive, put };
+  window.BetterTabWatch = { start, parseEpisode, freshMeta, longestPlaying, clean, norm, alive, put, whilePlaying, onDomChange };
 })();

@@ -7,13 +7,14 @@ import {
 import { fetchCurrent, searchCities, currentPosition, iconSvg, describe } from './weather.js';
 import { buildSettings } from './settings-ui.js';
 import { uiConfirm, uiAlert, uiPrompt } from './ui-dialog.js';
-import { createWidgetLayer, WIDGET_TYPES } from './widgets.js';
+import { createWidgetLayer, WIDGET_TYPES, moveModeMenuItem, showMoveModeMenu } from './widgets.js';
 import { createSearch, ENGINES } from './search.js';
 import { flip, exit, measure, play, reducedMotion } from './motion.js';
+import { limitDrag, dropPosition } from './clock-drag.js';
 import { openNotes, NOTES_ICON } from './notes.js';
 import { setClock24 } from './timefmt.js';
 import { loadGoogleAccounts } from './google-widget.js';
-import { checkForUpdate, dismissUpdate, currentVersion, REPO } from './updates.js';
+import { checkForUpdate, checkUpdateStatus, fetchReleases, dismissUpdate, currentVersion, REPO, REPO_URL, RELEASES_URL } from './updates.js';
 import { pictureColors, clockFillFor, swatchBg, BASE_SWATCHES } from './palette.js';
 import { iconGridPanel, iconSvg as libIconSvg } from './icon-library.js';
 
@@ -47,7 +48,7 @@ const DEFAULT_SETTINGS = {
   watchHotstar: true,      // Keep watching: JioHotstar
   modesOn: true,           // false = one mode: no Chill/Work switcher
   splitModes: false,       // "Separate setups": Chill and Work keep their own settings
-  updateCheck: true,       // once a day, ask GitHub whether a newer BetterTab is out
+  updateCheck: true,       // once a day, ask GitHub whether a newer Lumina Tab is out
   weatherOn: false,        // off until you turn it on (it needs a location)
   weatherUnit: 'celsius',  // 'celsius' | 'fahrenheit'
   weatherLoc: null,        // null = not set yet, { auto: true } = my location, else a city { name, lat, lon }
@@ -63,6 +64,7 @@ const DEFAULT_SETTINGS = {
   showAddBtn: true,
   showNightBtn: true,
   showWidgetsBtn: true,
+  headerVisibility: 'always', // 'always' | 'hover'
 };
 
 // Services that can show a "Keep watching" card. To add one: a content-script
@@ -113,14 +115,41 @@ function loadClock(st = state) {
 // Settings that always stay the same in both modes, even with separate setups.
 const SHARED_KEYS = ['searchEngine', 'searchApps', 'searchNewTab', 'searchRemember', 'searchAnywhere', 'searchHints', 'modesOn', 'splitModes', 'showAdvanced', 'brandfetchId', 'weatherLoc', 'builtinClockTop', 'updateCheck'];
 
+const cloneData = (v) => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
+
+function appsDifferFromDefault(p) {
+  const meta = modeMeta(p?.id);
+  if (!meta) return !!(p?.apps || []).filter((a) => a.builtin !== 'notes').length;
+  const actual = (p?.apps || []).filter((a) => a.builtin !== 'notes').map((a) => a.url);
+  const expected = meta.defaults.map(([, u]) => u);
+  return actual.length !== expected.length || actual.some((u, i) => u !== expected[i]);
+}
+
+function normalizeAppNotes(apps, addIfMissing) {
+  const list = apps || [];
+  if (addIfMissing && !list.some((a) => a.builtin === 'notes')) list.push(notesApp());
+  for (const a of list) if (a.builtin === 'notes') a.url = NOTES_URL; // the extension's address can change
+  return list;
+}
+
 /**
  * Bring stored state up to date and line it up with the active mode:
- *  - wallpapers live on each mode (profile.wallpaper)
- *  - with separate setups, state.settings is the active mode's settings and
- *    the other mode's are kept in state.modeSettings.
+ *  - wallpapers and clocks live on each mode (profile.wallpaper / profile.wallClocks)
+ *  - when splitModes is off, dock apps, widgets, and preferences live in state.shared
+ *    while existing per-profile data stays preserved on state.profiles
+ *  - when splitModes is on, state.settings is the active mode's settings and
+ *    the other modes' settings are kept in state.modeSettings.
  */
 function normalize(st) {
   st = migrate(st);
+  // The Tab groups widget was removed. Its placements are dropped so they can't leave a broken widget
+  // behind. Nothing else is touched: Chrome's tab groups and the Bookmarks widget are unaffected.
+  for (const p of st.profiles || []) {
+    if (Array.isArray(p.widgets)) p.widgets = p.widgets.filter((w) => w?.type !== 'tabgroups');
+  }
+  if (Array.isArray(st.shared?.widgets)) {
+    st.shared.widgets = st.shared.widgets.filter((w) => w?.type !== 'tabgroups');
+  }
   st.settings = { ...DEFAULT_SETTINGS, ...st.settings };
   // "No location" used to mean "my location": keep that for anyone who already had weather on.
   if (!st.wxLocSet) {
@@ -128,17 +157,38 @@ function normalize(st) {
     st.wxLocSet = true;
   }
   // Notes sits in every mode once by default; after that, removing it is respected.
+  const addNotes = !st.notesAdded;
   for (const p of st.profiles) {
-    p.apps = p.apps || [];
-    if (!st.notesAdded && !p.apps.some((a) => a.builtin === 'notes')) p.apps.push(notesApp());
-    for (const a of p.apps) if (a.builtin === 'notes') a.url = NOTES_URL; // the extension's address can change
-  }
-  st.notesAdded = true;
-  // The search bar and Keep watching show or hide per mode (from the old shared switches).
-  for (const p of st.profiles) {
+    p.apps = normalizeAppNotes(p.apps, addNotes);
+    p.widgets = p.widgets || [];
     if (p.showSearch === undefined) p.showSearch = st.settings.searchOn !== false;
     if (p.showWatch === undefined) p.showWatch = st.settings.watchOn !== false && (p.id !== 'work' || !!st.settings.watchInWork);
   }
+  // Migrate legacy per-profile-only saves into state.shared without deleting per-profile records:
+  // ambiguous pre-existing setups stay preserved on their profiles for when Separate setups is turned on.
+  if (!st.shared) {
+    const src = activeOf(st) || st.profiles[0];
+    st.shared = {
+      apps: cloneData(src?.apps || []),
+      widgets: cloneData(src?.widgets || []),
+      showSearch: src?.showSearch !== false,
+      showWatch: src?.showWatch !== false,
+    };
+    for (const p of st.profiles) {
+      if (p.hasSeparate === undefined) {
+        p.hasSeparate = !!st.settings.splitModes
+          || (p.widgets || []).length > 0
+          || appsDifferFromDefault(p)
+          || !!st.modeSettings?.[p.id];
+      }
+    }
+  } else {
+    st.shared.apps = normalizeAppNotes(st.shared.apps, addNotes);
+    st.shared.widgets = st.shared.widgets || [];
+    if (st.shared.showSearch === undefined) st.shared.showSearch = st.settings.searchOn !== false;
+    if (st.shared.showWatch === undefined) st.shared.showWatch = st.settings.watchOn !== false;
+  }
+  st.notesAdded = true;
   // Older versions had one wallpaper for everything.
   const legacyWall = st.settings.wallpaper;
   for (const p of st.profiles) if (!p.wallpaper) p.wallpaper = legacyWall || 'builtin';
@@ -190,12 +240,45 @@ function swapSettings(st, from, to) {
   st.settingsMode = to;
 }
 
-/** Turning "Separate setups" on gives both modes a copy of the current settings. */
+/** Toggle "Separate setups" while preserving both shared and per-profile setups. */
 function setSplitModes(on) {
-  state.settings.splitModes = on;
-  if (on) {
-    for (const p of state.profiles) state.modeSettings[p.id] = { ...state.settings };
+  const next = !!on;
+  if (next === !!state.settings.splitModes) return;
+  const cur = profile();
+  state.settings.splitModes = next;
+  if (next) {
+    cur.apps = cloneData(state.shared.apps || []);
+    cur.widgets = cloneData(state.shared.widgets || []);
+    cur.showSearch = state.shared.showSearch !== false;
+    cur.showWatch = state.shared.showWatch !== false;
+    cur.hasSeparate = true;
+    state.modeSettings[cur.id] = { ...state.settings };
+    for (const p of state.profiles) {
+      if (p.id === cur.id) continue;
+      if (!p.hasSeparate) {
+        p.apps = cloneData(state.shared.apps || []);
+        p.widgets = cloneData(state.shared.widgets || []);
+        p.showSearch = state.shared.showSearch !== false;
+        p.showWatch = state.shared.showWatch !== false;
+        p.hasSeparate = true;
+        state.modeSettings[p.id] = { ...state.settings };
+      } else {
+        state.modeSettings[p.id] = state.modeSettings[p.id]
+          ? { ...DEFAULT_SETTINGS, ...state.modeSettings[p.id] }
+          : { ...state.settings };
+        for (const k of SHARED_KEYS) state.modeSettings[p.id][k] = state.settings[k];
+      }
+    }
     state.settingsMode = state.activeProfile;
+  } else {
+    cur.hasSeparate = true;
+    state.modeSettings[cur.id] = { ...state.settings };
+    state.shared = {
+      apps: cloneData(cur.apps || []),
+      widgets: cloneData(cur.widgets || []),
+      showSearch: cur.showSearch !== false,
+      showWatch: cur.showWatch !== false,
+    };
   }
   save();
 }
@@ -205,6 +288,7 @@ function applyAllSettings() {
   lastMinute = '';
   applyWidgetsShown();
   applyToolbarVisibility();
+  applyHeaderVisibility();
   applyTypeStyle();
   applyNight();
   refreshWeather();
@@ -255,16 +339,24 @@ const MAX_MODES = 5;
 const EXTRA_MODE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
 
 function freshState() {
+  const profiles = MODES.map((m) => ({
+    id: m.id, name: m.name,
+    apps: m.defaults.map(([name, url]) => ({ id: uid(), name, url, icon: null })),
+    widgets: [],
+    wallpaper: m.id === 'chill' ? 'dusk' : 'builtin',
+    ...(m.id === 'chill' ? { clock: { clockFade: 30 } } : {}), // Dusk looks best with the clock fading into the hills
+  }));
   return {
     v: 2,
     settings: { ...DEFAULT_SETTINGS },
     activeProfile: 'chill',
-    profiles: MODES.map((m) => ({
-      id: m.id, name: m.name,
-      apps: m.defaults.map(([name, url]) => ({ id: uid(), name, url, icon: null })),
-      wallpaper: m.id === 'chill' ? 'dusk' : 'builtin',
-      ...(m.id === 'chill' ? { clock: { clockFade: 30 } } : {}), // Dusk looks best with the clock fading into the hills
-    })),
+    profiles,
+    shared: {
+      apps: cloneData(profiles[0].apps),
+      widgets: [],
+      showSearch: true,
+      showWatch: true,
+    },
     prairieDefault: true, duskDefault: true, wxLocSet: true,
   };
 }
@@ -293,7 +385,10 @@ const iconCache = new Map(); // appId -> data URL
 const inflight = new Set();
 
 const profile = () => state.profiles.find((p) => p.id === state.activeProfile) || state.profiles[0];
-const findApp = (id) => profile().apps.find((a) => a.id === id);
+const setup = () => (state.settings.splitModes ? profile() : state.shared);
+const findApp = (id) => (setup().apps || []).find((a) => a.id === id);
+const isIconReferenced = (id) => (state.shared?.apps || []).some((a) => a.id === id)
+  || state.profiles.some((p) => (p.apps || []).some((a) => a.id === id));
 
 let saveTimer = null;
 let selfWrite = false;
@@ -382,31 +477,66 @@ function applyTabIdentity() {
   if (link.getAttribute('href') !== icon) link.setAttribute('href', icon);
 }
 
-/** Pick the tab icon: the default, one of the mode icons, or your own picture (kept small). */
-function openTabIconPicker(anchor) {
-  document.querySelector('.mode-icon-pop.tab-icon-pop')?.remove();
+/** Shared icon picker popover used by both mode icons and the tab icon. */
+function openIconPopover({ anchor, popClass = '', ariaLabel, selected = null, onPick, actions = [] }) {
+  const existing = document.querySelector('.mode-icon-pop');
+  const sameAnchor = existing && existing._anchor === anchor;
+  existing?._close?.();
+  if (sameAnchor) return;
   const pop = document.createElement('div');
-  pop.className = 'mode-icon-pop mode-icon-pop-wide tab-icon-pop';
+  pop.className = `mode-icon-pop mode-icon-pop-wide ${popClass}`.trim();
   pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', 'Choose a tab icon');
-  // A library icon is drawn to a 64px data URL, so the tab shows the same icon as the picker.
-  const choose = (src) => { state.settings.tabIcon = src; save(); applyTabIdentity(); settingsUI.refresh(); pop.remove(); };
-  const grid = iconGridPanel({ onPick: (key) => choose(svgDataUrl(libIconSvg(key))) });
-  const def = document.createElement('button');
-  def.type = 'button'; def.className = 'mode-icon-up'; def.textContent = 'Use the default icon';
-  def.addEventListener('click', () => choose(null));
-  const up = document.createElement('label');
-  up.className = 'mode-icon-up'; up.textContent = 'Use your own picture';
-  const file = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', hidden: true });
-  file.addEventListener('change', async () => {
-    const f = file.files[0];
-    if (!f) return;
-    try { choose(await modeIconFromFile(f)); } catch (e) { up.textContent = e.message; }
-  });
-  up.append(file);
-  pop.append(grid, def, up);
+  pop.setAttribute('aria-label', ariaLabel);
+  pop._anchor = anchor;
+  const grid = iconGridPanel({ selected, onPick: (key) => { pop._close?.(); onPick(key); } });
+  const bar = document.createElement('div');
+  bar.className = 'mode-icon-actions';
+  for (const act of actions) bar.append(act(() => pop._close?.()));
+  pop.append(grid, bar);
   document.body.append(pop);
   placePopover(pop, anchor);
+}
+
+function makeUploadAction(onFile) {
+  return (close) => {
+    const wrap = document.createDocumentFragment();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mode-icon-up';
+    btn.textContent = 'Use your own picture';
+    const file = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', hidden: true });
+    btn.addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      const f = file.files[0];
+      file.value = '';
+      if (!f) return;
+      try { const dataUrl = await modeIconFromFile(f); close(); onFile(dataUrl); }
+      catch (e) { btn.textContent = e.message; }
+    });
+    wrap.append(btn, file);
+    return wrap;
+  };
+}
+
+/** Pick the tab icon: the default, one of the mode icons, or your own picture (kept small). */
+function openTabIconPicker(anchor) {
+  // A library icon is drawn to a 64px data URL, so the tab shows the same icon as the picker.
+  const choose = (src) => { state.settings.tabIcon = src; save(); applyTabIdentity(); settingsUI.refresh(); };
+  openIconPopover({
+    anchor,
+    popClass: 'tab-icon-pop',
+    ariaLabel: 'Choose a tab icon',
+    onPick: (key) => choose(svgDataUrl(libIconSvg(key))),
+    actions: [
+      makeUploadAction(choose),
+      (close) => {
+        const def = document.createElement('button');
+        def.type = 'button'; def.className = 'mode-icon-up'; def.textContent = 'Use the default icon';
+        def.addEventListener('click', () => { close(); choose(null); });
+        return def;
+      },
+    ],
+  });
 }
 function svgDataUrl(svg) {
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.replace('width="15" height="15"', 'width="64" height="64"').replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
@@ -442,49 +572,78 @@ function moveThumb(animate = true) {
 }
 
 const modesOn = () => state.settings.modesOn !== false;
-// Per-mode switches: the search bar and Keep watching can be hidden in one mode and shown in another.
-const searchShown = () => profile().showSearch !== false;
-const watchShown = () => profile().showWatch !== false;
+const otherModes = () => (modesOn() && state.settings.splitModes
+  ? state.profiles.filter((p) => p.id !== state.activeProfile).map((p) => ({ id: p.id, name: p.name }))
+  : []);
+// Search bar and Keep watching visibility follow Separate setups (shared when off, per mode when on).
+const searchShown = () => setup().showSearch !== false;
+const watchShown = () => setup().showWatch !== false;
 
 /** A small popover to pick a mode's icon: presets, or your own picture. */
 function openModeIconPicker(p, anchor) {
-  document.querySelector('.mode-icon-pop')?.remove();
-  const pop = document.createElement('div');
-  pop.className = 'mode-icon-pop mode-icon-pop-wide';
-  pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', 'Choose an icon');
-  const grid = iconGridPanel({ selected: p.icon, onPick: (key) => { p.icon = key; save(); renderProfiles(); renderModeList(); pop.remove(); } });
-  const up = document.createElement('label');
-  up.className = 'mode-icon-up'; up.textContent = 'Use your own picture';
-  const file = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', hidden: true });
-  file.addEventListener('change', async () => {
-    const f = file.files[0];
-    if (!f) return;
-    try { p.icon = await modeIconFromFile(f); save(); renderProfiles(); renderModeList(); pop.remove(); }
-    catch (e) { up.textContent = e.message; }
+  const apply = (val) => {
+    if (val === null) delete p.icon; else p.icon = val;
+    save(); renderProfiles(); renderModeList();
+  };
+  openIconPopover({
+    anchor,
+    ariaLabel: 'Choose an icon',
+    selected: p.icon,
+    onPick: apply,
+    actions: [
+      makeUploadAction(apply),
+      (close) => {
+        const reset = document.createElement('button');
+        reset.type = 'button'; reset.className = 'mode-icon-up'; reset.textContent = 'Reset to default';
+        reset.addEventListener('click', () => { close(); apply(null); });
+        return reset;
+      },
+    ],
   });
-  up.append(file);
-  const reset = document.createElement('button');
-  reset.type = 'button'; reset.className = 'mode-icon-up'; reset.textContent = 'Reset to default';
-  reset.addEventListener('click', () => { delete p.icon; save(); renderProfiles(); renderModeList(); pop.remove(); });
-  pop.append(grid, up, reset);
-  document.body.append(pop);
-  placePopover(pop, anchor);
 }
 
-/** Position a popover by its anchor: beside it, flipped above when there's no room below, and clamped
-    inside the window. Closes on an outside press. Used by every picker so they behave the same. */
+/** Position a popover near its anchor, flipping above/below and aligning horizontally inside the viewport.
+    Closes on outside click or Escape (returning focus to the anchor). */
 function placePopover(pop, anchor) {
-  const r = anchor.getBoundingClientRect();
-  const m = 8;
-  const w = pop.offsetWidth, h = pop.offsetHeight;
-  const left = Math.max(m, Math.min(r.left, innerWidth - w - m));
-  const below = r.bottom + 6;
-  const top = below + h + m > innerHeight ? Math.max(m, r.top - h - 6) : below;
-  pop.style.left = left + 'px';
-  pop.style.top = Math.min(top, Math.max(m, innerHeight - h - m)) + 'px';
-  const away = (e) => { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener('pointerdown', away, true); } };
-  setTimeout(() => document.addEventListener('pointerdown', away, true), 0);
+  const m = 8, gap = 6;
+  const position = () => {
+    if (!pop.isConnected) return;
+    const r = anchor.getBoundingClientRect();
+    const spaceBelow = Math.max(0, innerHeight - r.bottom - gap - m);
+    const spaceAbove = Math.max(0, r.top - gap - m);
+    const above = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const availH = Math.max(160, above ? spaceAbove : spaceBelow);
+    pop.style.maxHeight = Math.min(400, availH) + 'px';
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    const preferRight = r.left + w > innerWidth - m && r.right - w >= m;
+    const left = Math.max(m, Math.min(preferRight ? r.right - w : r.left, innerWidth - w - m));
+    const rawTop = above ? r.top - gap - h : r.bottom + gap;
+    const top = Math.max(m, Math.min(rawTop, innerHeight - h - m));
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+    pop.style.transformOrigin = `${preferRight ? 'right' : 'left'} ${above ? 'bottom' : 'top'}`;
+  };
+  const close = ({ restoreFocus = false } = {}) => {
+    if (!pop.isConnected) return;
+    pop.remove();
+    document.removeEventListener('pointerdown', away, true);
+    document.removeEventListener('keydown', onKey, true);
+    removeEventListener('resize', position);
+    if (restoreFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+  };
+  const away = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) close(); };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close({ restoreFocus: true }); }
+  };
+  pop._close = close;
+  position();
+  setTimeout(() => {
+    if (!pop.isConnected) return;
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', onKey, true);
+    addEventListener('resize', position);
+  }, 0);
+  pop.querySelector('.icon-search')?.focus({ preventScroll: true });
 }
 
 function renderProfiles() {
@@ -562,6 +721,13 @@ addEventListener('resize', () => fitTopbar());
 document.addEventListener('pointerdown', (e) => {
   const nav = $('#profiles');
   if (nav.classList.contains('open') && !nav.contains(e.target)) nav.classList.remove('open');
+  const bar = $('.topbar');
+  if (!bar) return;
+  if (e.pointerType === 'touch' && state?.settings?.headerVisibility === 'hover' && bar.contains(e.target)) {
+    bar.classList.add('touch-open');
+  } else if (!bar.contains(e.target)) {
+    bar.classList.remove('touch-open');
+  }
 });
 
 let switching = false;
@@ -645,6 +811,11 @@ const TOOLBAR_CONTROLS = [
   ['showNightBtn', '#nightBtn'],
   ['showWidgetsBtn', '#widgetsBtn'],
 ];
+function applyHeaderVisibility() {
+  const hover = state.settings.headerVisibility === 'hover';
+  document.body.classList.toggle('tb-hover', hover);
+  if (!hover) $('.topbar')?.classList.remove('touch-open');
+}
 function applyToolbarVisibility() {
   for (const [key, sel] of TOOLBAR_CONTROLS) {
     const el = $(sel);
@@ -785,13 +956,13 @@ function needsIcon(app) {
 
 // Ids of apps kept in a folder widget in this mode: they're shown there, not on the bar.
 // App folders hold shortcuts: every app stays on the bar.
-const barApps = () => profile().apps;
+const barApps = () => setup().apps || (setup().apps = []);
 
 async function renderDock() {
   const apps = barApps();
   const { barStyle, barCount } = state.settings;
   const drawerMode = barStyle === 'drawer';
-  await loadIcons(profile().apps);
+  await loadIcons(apps);
 
   const animate = booted && !switching;
   const fromW = dock.getBoundingClientRect().width;
@@ -983,7 +1154,7 @@ dock.addEventListener('drop', (e) => {
   e.preventDefault();
   const t = dock.querySelector('.drop-before,.drop-after');
   if (t) {
-    const apps = profile().apps;
+    const apps = barApps();
     const from = apps.findIndex((a) => a.id === dragId);
     const [moved] = apps.splice(from, 1);
     let to = apps.findIndex((a) => a.id === t.dataset.id);
@@ -1002,22 +1173,27 @@ dock.addEventListener('dragend', () => {
 /* ============================ context menu ============================ */
 
 const menu = $('#menu');
+const DOCK_MENU_HTML = menu.innerHTML;
 let menuApp = null;
 dock.addEventListener('contextmenu', (e) => {
   const t = e.target.closest('.tile[data-id]');
   if (!t) return;
   e.preventDefault();
+  menu.innerHTML = DOCK_MENU_HTML;
   menuApp = findApp(t.dataset.id);
+  if (!menuApp) return;
   const apps = barApps();
   const idx = apps.indexOf(menuApp);
-  menu.querySelector('[data-act="left"]').disabled = idx === 0;
+  menu.querySelector('[data-act="left"]').disabled = idx <= 0;
   menu.querySelector('[data-act="right"]').disabled = idx === apps.length - 1;
-  const other = state.profiles.find((p) => p.id !== state.activeProfile);
-  menu.querySelector('[data-act="swap-mode"]').textContent = `Move to ${other.name}`;
+  const swapSlot = menu.querySelector('[data-act="swap-mode"]');
+  const moveBtn = moveModeMenuItem(otherModes());
+  if (moveBtn) swapSlot.replaceWith(moveBtn);
+  else swapSlot.remove();
   menu.hidden = false;
   const { innerWidth: W, innerHeight: H } = window;
   const mw = menu.offsetWidth, mh = menu.offsetHeight;
-  menu.style.left = Math.min(e.clientX, W - mw - 8) + 'px';
+  menu.style.left = Math.max(8, Math.min(e.clientX, W - mw - 8)) + 'px';
   menu.style.top = Math.max(8, Math.min(e.clientY - mh, H - mh - 8)) + 'px';
   menu.querySelector('button:not(:disabled)').focus();
   hideTip();
@@ -1027,10 +1203,15 @@ document.addEventListener('pointerdown', (e) => { if (!menu.hidden && !menu.cont
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) closeMenu(); });
 window.addEventListener('blur', closeMenu);
 menu.addEventListener('click', async (e) => {
-  const act = e.target.closest('button')?.dataset.act;
+  const btn = e.target.closest('button');
+  const act = btn?.dataset.act;
   if (!act || !menuApp) return;
+  if (act === 'move-to') {
+    showMoveModeMenu(menu, otherModes());
+    return;
+  }
   closeMenu();
-  const apps = profile().apps;
+  const apps = barApps();
   const i = apps.indexOf(menuApp);
   switch (act) {
     case 'open-new': window.open(menuApp.url, '_blank', 'noopener'); break;
@@ -1051,22 +1232,34 @@ menu.addEventListener('click', async (e) => {
       dock.querySelector(`.tile[data-id="${menuApp.id}"]`)?.focus();
       break;
     }
-    case 'swap-mode': {
-      const other = state.profiles.find((p) => p.id !== state.activeProfile);
-      apps.splice(i, 1);
-      other.apps.push(menuApp);
-      save(); renderDock();
+    case 'mode':
+      moveAppToMode(menuApp, btn.dataset.mode);
       break;
-    }
     case 'remove': removeApp(menuApp); break;
   }
 });
 
+function moveAppToMode(app, modeId) {
+  if (!state.settings.splitModes) return;
+  const target = state.profiles.find((p) => p.id === modeId);
+  if (!target || target.id === state.activeProfile) return;
+  const apps = barApps();
+  const i = apps.indexOf(app);
+  if (i < 0) return;
+  apps.splice(i, 1);
+  target.apps = target.apps || [];
+  target.apps.push(app);
+  save();
+  renderDock();
+}
+
 async function removeApp(app) {
-  const p = profile();
-  p.apps = p.apps.filter((a) => a !== app);
-  iconCache.delete(app.id);
-  await store.remove('icon:' + app.id);
+  const s = setup();
+  s.apps = (s.apps || []).filter((a) => a !== app);
+  if (!isIconReferenced(app.id)) {
+    iconCache.delete(app.id);
+    await store.remove('icon:' + app.id);
+  }
   save();
   renderDock();
 }
@@ -1201,7 +1394,7 @@ $('#appForm').addEventListener('submit', async (e) => {
   } else {
     app.icon = null; // found in the background after saving
   }
-  if (!draft.app) profile().apps.push(app);
+  if (!draft.app) barApps().push(app);
   save();
   dlg.close();
   await renderDock();
@@ -1431,14 +1624,14 @@ const sameApp = (a, b) => { try { return new URL(a).hostname.replace(/^www\./, '
 async function addDroppedApp(raw) {
   let url;
   try { url = normalizeUrl(raw); } catch { drawQuick('That isn’t a website link'); return; }
-  if (profile().apps.some((a) => sameApp(a.url, url))) { drawQuick('That site is already in the dock'); return; }
+  if (barApps().some((a) => sameApp(a.url, url))) { drawQuick('That site is already in the dock'); return; }
   const page = await scanPage(url).catch(() => ({}));
   const name = (page.name || prettyName(url)).slice(0, 28);
   const app = { id: uid(), name, url, icon: null };
   // Same icon lookup as the + form (site's own icon, then the fallbacks). Shows a tile even if none is found.
   const icon = await resolveIcon(url, { brandfetchId: state.settings.brandfetchId, page, name }).catch(() => null);
   if (icon) await applyIcon(app, icon).catch(() => {});
-  profile().apps.push(app);
+  barApps().push(app);
   save();
   renderPopular();
   await renderDock();
@@ -1472,7 +1665,7 @@ $('#asAdd').addEventListener('submit', async (e) => {
   if (quick.busy) return;
   const app = { id: uid(), name: (qName.value.trim() || prettyName(url)).slice(0, 28), url, icon: null };
   if (quick.icon && (quick.custom || quick.url === url)) await applyIcon(app, quick.icon);
-  profile().apps.push(app);
+  barApps().push(app);
   save();
   resetQuick();
   drawQuick(`${app.name} added`);
@@ -1492,8 +1685,8 @@ async function renderPopular({ fan = false } = {}) {
     b.addEventListener('click', () => { if (popSet === id) return; popSet = id; renderPopular({ fan: true }); });
     sets.append(b);
   }
-  $('#popTitle').textContent = modesOn() ? `Popular apps · adding to ${profile().name}` : 'Popular apps';
-  const have = new Map(profile().apps.map((a) => [hostOf(a.url), a]));
+  $('#popTitle').textContent = (modesOn() && state.settings.splitModes) ? `Popular apps · adding to ${profile().name}` : 'Popular apps';
+  const have = new Map(barApps().map((a) => [hostOf(a.url), a]));
   const cache = await loadPopIcons();
   const grid = $('#popGrid');
   grid.innerHTML = '';
@@ -1520,8 +1713,8 @@ async function renderPopular({ fan = false } = {}) {
     b.addEventListener('click', async () => {
       if (b.classList.contains('added')) {
         // Ticked: untick to take it off the bar.
-        const p = profile();
-        p.apps = p.apps.filter((a) => hostOf(a.url) !== host);
+        const s = setup();
+        s.apps = (s.apps || []).filter((a) => hostOf(a.url) !== host);
         popAnim(b, false);
         b.classList.remove('added');
         b.title = `Add ${name}`;
@@ -1533,7 +1726,7 @@ async function renderPopular({ fan = false } = {}) {
       const app = { id: uid(), name, url, icon: null };
       const cached = popIcons[host]?.icon;
       if (cached) await applyIcon(app, cached);
-      profile().apps.push(app);
+      barApps().push(app);
       popAnim(b, true);
       b.classList.add('added');
       b.title = `Remove ${name} from your bar`;
@@ -1564,14 +1757,14 @@ function notesPopItem() {
   const b = document.createElement('button');
   b.type = 'button';
   const sync = () => {
-    const on = profile().apps.some((a) => a.builtin === 'notes');
+    const on = barApps().some((a) => a.builtin === 'notes');
     b.className = 'pop-item builtin' + (on ? ' added' : '');
     b.title = on ? 'Remove Notes from your bar' : 'Add Notes';
     b.setAttribute('aria-pressed', String(on));
   };
   b.innerHTML = `<span class="pop-icon full"><img alt="" src="${NOTES_ICON}"></span><span class="pop-name">Notes</span><span class="pop-tick" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>`;
   b.addEventListener('click', async () => {
-    const apps = profile().apps;
+    const apps = barApps();
     const i = apps.findIndex((a) => a.builtin === 'notes');
     if (i >= 0) apps.splice(i, 1); else apps.push(notesApp());
     popAnim(b, i < 0);
@@ -1703,9 +1896,18 @@ const SETTINGS = [
     icon: ICON.bar,
     summary: () => {
       const hidden = TOOLBAR_CONTROLS.filter(([k]) => state.settings[k] === false).length;
-      return hidden ? `${hidden} hidden · Ctrl+, opens settings` : 'All buttons shown';
+      const base = hidden ? `${hidden} hidden · Ctrl+, opens settings` : 'All buttons shown';
+      return state.settings.headerVisibility === 'hover' ? `${base} · Header on hover` : base;
     },
     items: [
+      {
+        type: 'segment', key: 'headerVisibility', label: 'Header button visibility',
+        hint: () => (state.settings.headerVisibility === 'hover'
+          ? 'Top controls reveal on hover, keyboard focus or tap'
+          : 'Keep mode switcher, widgets and night buttons visible'),
+        options: [{ value: 'always', label: 'Always visible' }, { value: 'hover', label: 'Show on hover' }],
+        onChange: () => applyHeaderVisibility(),
+      },
       { type: 'toggle', key: 'showSettingsBtn', label: 'Settings button', hint: 'Open settings anytime with Ctrl+,', onChange: () => applyToolbarVisibility() },
       { type: 'toggle', key: 'showAddBtn', label: 'Add button (+)', hint: 'Add apps and widgets', onChange: () => applyToolbarVisibility() },
       { type: 'toggle', key: 'showNightBtn', label: 'Night mode button', onChange: () => applyToolbarVisibility() },
@@ -1721,12 +1923,12 @@ const SETTINGS = [
     id: 'search',
     title: 'Search',
     icon: ICON.search,
-    summary: () => (!searchShown() ? (modesOn() ? `Off in ${profile().name}` : 'Off') : `${(ENGINES.find((e) => e.id === state.settings.searchEngine) || ENGINES[0]).name}${state.settings.searchApps === false ? '' : ' · finds your apps too'}`),
+    summary: () => (!searchShown() ? ((modesOn() && state.settings.splitModes) ? `Off in ${profile().name}` : 'Off') : `${(ENGINES.find((e) => e.id === state.settings.searchEngine) || ENGINES[0]).name}${state.settings.searchApps === false ? '' : ' · finds your apps too'}`),
     items: [
       {
         type: 'toggle', label: 'Show search bar',
-        hint: () => (modesOn() ? `Just for ${profile().name} mode` : ''),
-        get: () => searchShown(), set: (v) => { profile().showSearch = v; save(); },
+        hint: () => ((modesOn() && state.settings.splitModes) ? `Just for ${profile().name} mode` : ''),
+        get: () => searchShown(), set: (v) => { setup().showSearch = v; save(); },
         onChange: () => applySearchOn(),
       },
       {
@@ -1788,16 +1990,19 @@ const SETTINGS = [
         placeholder: 'Optional',
         hint: 'Extra icon source. Free ID at developers.brandfetch.com',
         onChange: () => {
-          for (const p of state.profiles) for (const a of p.apps) { delete a.bfTriedAt; delete a.bfMissAt; }
+          for (const a of state.shared?.apps || []) { delete a.bfTriedAt; delete a.bfMissAt; }
+          for (const p of state.profiles) for (const a of p.apps || []) { delete a.bfTriedAt; delete a.bfMissAt; }
           renderDock();
         },
       },
       {
-        type: 'buttons', label: 'App icons', hint: 'Look up every icon in this mode again', advanced: true,
+        type: 'buttons', label: 'App icons',
+        hint: () => ((modesOn() && state.settings.splitModes) ? 'Look up every icon in this mode again' : 'Look up every icon in the bar again'),
+        advanced: true,
         buttons: [{
           label: 'Refresh icons',
           onClick: (btn) => {
-            for (const a of profile().apps) { if (a.icon?.source === 'custom') continue; delete a.bfMissAt; queueIcon(a); }
+            for (const a of barApps()) { if (a.icon?.source === 'custom') continue; delete a.bfMissAt; queueIcon(a); }
             btn.textContent = 'Refreshing…';
             setTimeout(() => { btn.textContent = 'Refresh icons'; }, 1500);
           },
@@ -1824,14 +2029,14 @@ const SETTINGS = [
     title: 'Keep watching',
     icon: ICON.watch,
     summary: () => {
-      if (!watchShown()) return modesOn() ? `Off in ${profile().name}` : 'Off';
+      if (!watchShown()) return (modesOn() && state.settings.splitModes) ? `Off in ${profile().name}` : 'Off';
       const on = WATCH_SERVICES.filter((svc) => state.settings[svc.setting] !== false).map((svc) => svc.name);
       return on.length ? on.join(', ') : 'Off';
     },
     items: [
       {
         type: 'toggle', label: 'Show Keep watching',
-        hint: () => (modesOn() ? `Just for ${profile().name} mode` : 'Pick up shows where you left off'),
+        hint: () => ((modesOn() && state.settings.splitModes) ? `Just for ${profile().name} mode` : 'Pick up shows where you left off'),
         get: () => watchShown(),
         set: (v) => {
           // Keep watching takes room from the bottom of the widget area: refuse while widgets fill it.
@@ -1839,7 +2044,7 @@ const SETTINGS = [
             uiAlert({ title: 'No room for Keep watching', message: 'Your widgets fill the space Keep watching needs. Remove some widgets to turn on Keep watching.' });
             return;
           }
-          profile().showWatch = v; save();
+          setup().showWatch = v; save();
         },
         onChange: () => renderContinue(),
       },
@@ -1887,14 +2092,22 @@ const SETTINGS = [
       },
       {
         type: 'custom', advanced: true, when: modesOn,
-        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Extra modes</div><div class="s-hint">Up to 5 modes in total, each with its own apps, wallpaper and widgets</div></div><div class="mode-list" id="modeList"></div>'; },
+        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Extra modes</div><div class="s-hint">Up to 5 modes in total, each with its own wallpaper and clock (and separate apps and widgets when Separate setups is on)</div></div><div class="mode-list" id="modeList"></div>'; },
         refresh: renderModeList,
       },
       {
         type: 'toggle', label: 'Separate setups', advanced: true, when: modesOn,
-        hint: 'Each mode keeps its own app bar, weather and night mode. Wallpapers and the clock are always separate.',
+        hint: 'When on, each mode keeps its own app bar, widgets, weather and night mode. When off, only wallpapers and clocks differ.',
         get: () => !!state.settings.splitModes,
-        set: (v) => { setSplitModes(v); syncAdvanced(); },
+        set: (v) => {
+          setSplitModes(v);
+          applyAllSettings();
+          applySearchOn();
+          widgets.reset();
+          renderDock();
+          renderContinue();
+          syncAdvanced();
+        },
       },
     ],
   },
@@ -1944,17 +2157,14 @@ const SETTINGS = [
       {
         type: 'buttons', label: 'Updates', hint: () => updateHint,
         buttons: [
-          { label: 'Check now', onClick: async () => {
-            updateHint = 'Checking…'; settingsUI.refresh();
-            try {
-              updateFound = await checkForUpdate({ force: true, ignoreDismissed: true });
-              updateHint = updateFound ? `Lumina Tab ${updateFound.version} is out` : `You have the latest version (${appVersion})`;
-              if (updateFound) showUpdate({ again: true });
-            } catch (e) { updateHint = e?.message && /set up yet/.test(e.message) ? e.message : 'Couldn’t reach GitHub. Try again later.'; }
-            settingsUI.refresh();
-          } },
-          { label: 'Releases', onClick: () => window.open(`https://github.com/${REPO}/releases`, '_blank', 'noopener') },
+          { label: 'Check now', onClick: (btn) => runUpdateCheck(btn) },
+          { label: 'Refresh releases', onClick: () => loadReleases({ force: true }) },
         ],
+      },
+      {
+        type: 'custom',
+        render: (el) => { el.classList.add('rel-row'); el.innerHTML = '<div class="rel-box" id="releasesBox"></div>'; renderReleasesBox(el.querySelector('#releasesBox')); },
+        refresh: (el) => { renderReleasesBox(el.querySelector('#releasesBox')); },
       },
     ],
   },
@@ -1980,55 +2190,49 @@ function initClockDrag() {
   let drag = null;
   const allowed = () => !document.body.classList.contains('clock-mini') && !time.classList.contains('clock-hold');
 
-  // Grid mode ("Move widgets freely" off): the clock snaps to the widgets' cells and the grid shows.
-  // Free mode: the clock moves exactly where you drop it, as before.
+  // Grid mode ("Move widgets freely" off): the clock snaps to the widgets' cells and the grid shows,
+  // lit around the pointer exactly as when a widget is moved. Free mode: it lands where you drop it.
   let gridCtx = null;
+  const bounds = () => ({
+    left: currentClockX(), top: currentClockTop(), width: innerWidth,
+    wallH: parseFloat(root.getPropertyValue('--wall-h')) || innerHeight,
+  });
   clock.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !allowed()) return;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+    // Where the clock is before it moves. During the drag the clock is only translated, so its
+    // top-left is this plus the offset. (Reading its rectangle after the move already includes the
+    // offset, which is how an earlier version counted it twice.)
+    const r = clock.getBoundingClientRect();
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, left: r.left, top: r.top };
     clock.setPointerCapture(e.pointerId);
     clock.classList.add('grabbing');
     e.preventDefault();
     const snapping = !state.settings.widgetsFree;
     gridCtx = snapping ? widgets.gridForClock([4, 2]) : null;
-    if (gridCtx?.on) gridCtx.show(true);
+    if (gridCtx?.on) { gridCtx.show(true); gridCtx.track(e.clientX, e.clientY, drag.left, drag.top); }
   });
   clock.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    drag.dx = e.clientX - drag.x;
-    drag.dy = e.clientY - drag.y;
-    time.style.translate = `calc(var(--clock-x, 0vw) + ${drag.dx}px) ${drag.dy}px`;
+    const { dx, dy } = limitDrag(e.clientX - drag.x, e.clientY - drag.y, bounds());
+    drag.dx = dx;
+    drag.dy = dy;
+    time.style.translate = `calc(var(--clock-x, 0vw) + ${dx}px) ${dy}px`;
+    if (gridCtx?.on) gridCtx.track(e.clientX, e.clientY, drag.left + dx, drag.top + dy);
   });
   const end = (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    const { dx, dy } = drag;
+    const { dx, dy, left: x0, top: y0 } = drag;
     drag = null;
     clock.classList.remove('grabbing');
     if (clock.hasPointerCapture(e.pointerId)) clock.releasePointerCapture(e.pointerId);
-    if (gridCtx?.on) gridCtx.show(false);
     const ctx = gridCtx; gridCtx = null;
+    if (ctx?.on) ctx.show(false);
     if (!dx && !dy) { time.style.translate = ''; return; }
     const p = profile();
     const id = wallKey(p);
-    let left, top;
-    if (ctx?.on) {
-      // Where the clock's top-left now is, snapped to the nearest free cell of the widget grid.
-      // The clock's visual top-left after the drag, then the nearest free cell for it.
-      const rect = clock.getBoundingClientRect();
-      const dropX = rect.left + dx, dropY = rect.top + dy;
-      const snapped = ctx.snap(dropX, dropY);
-      if (snapped) {
-        const ddx = snapped.x - dropX, ddy = snapped.y - dropY; // how far the clock has to move to sit on the cell
-        left = currentClockX() + ((dx + ddx) / innerWidth) * 100;
-        top = currentClockTop() + ((dy + ddy) / (parseFloat(root.getPropertyValue('--wall-h')) || innerHeight)) * 100;
-      }
-    }
-    if (left == null) {
-      left = Math.max(-40, Math.min(40, currentClockX() + (dx / innerWidth) * 100));
-      top = Math.max(0, Math.min(80, currentClockTop() + (dy / (parseFloat(root.getPropertyValue('--wall-h')) || innerHeight)) * 100));
-    }
-    left = Math.max(-40, Math.min(40, left));
-    top = Math.max(0, Math.min(80, top));
+    const drop = { x: x0 + dx, y: y0 + dy };                       // where the clock's top-left is now
+    const snapped = ctx?.on ? ctx.snap(drop.x, drop.y) : null;     // the free cell nearest to it, in grid mode
+    const { left, top } = dropPosition({ dx, dy, drop, snapped, cur: bounds() });
     // Save the new spot and clear the live offset in the same frame, so there's no jump.
     p.wallClocks = { ...p.wallClocks, [id]: { ...p.wallClocks?.[id], left, top } };
     applyClockX(left);
@@ -2063,13 +2267,17 @@ async function exportBackup() {
   for (const k of Object.keys(all)) if (/^(pinterest|gitlab|jira|gacc|upd):/.test(k) || k === POP_KEY) delete all[k]; // sign-in and caches stay on this computer
   // The Events widget's calendar link is a secret address (anyone with it can read the calendar):
   // it stays on this computer too. After a restore, the widget asks to connect again.
+  for (const w of all.state?.shared?.widgets || []) {
+    if (w.type === 'agenda' && w.data?.url) { w.data = { ...w.data }; delete w.data.url; }
+  }
   for (const p of all.state?.profiles || []) {
     for (const w of p.widgets || []) if (w.type === 'agenda' && w.data?.url) { w.data = { ...w.data }; delete w.data.url; }
   }
+  // The key "betterTab" is the backup format's version marker. It stays so older backups still import.
   const blob = new Blob([JSON.stringify({ betterTab: 1, ...all }, null, 1)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'bettertab-backup.json';
+  a.download = 'lumina-tab-backup.json';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -2105,7 +2313,7 @@ function initSettings() {
     settings: () => state.settings,
     save,
     openSections: () => [],
-    setOpenSections: () => {},
+    setOpenSections: (ids) => { if (ids?.includes('about') && releasesState.status === 'idle') loadReleases(); },
   });
   syncAdvanced();
 }
@@ -2127,6 +2335,7 @@ function openSettings() {
   if (sdlg.open) return;
   setDrawer(false);
   settingsUI.refresh();
+  if ($('.s-section[data-id="about"].open') && releasesState.status === 'idle') loadReleases();
   sdlg.show();
   requestAnimationFrame(() => requestAnimationFrame(() => sdlg.classList.add('in')));
 }
@@ -2142,11 +2351,13 @@ $('#settingsClose').addEventListener('click', closeSettings);
 document.addEventListener('pointerdown', (e) => {
   if (!sdlg.open) return;
   const t = e.target;
-  if (sdlg.contains(t) || t.closest('#settingsBtn') || t.closest('dialog[open]:not(#settingsDialog)') || t.closest('#menu')) return;
+  if (sdlg.contains(t) || t.closest('#settingsBtn') || t.closest('dialog[open]:not(#settingsDialog)') || t.closest('#menu') || t.closest('.mode-icon-pop')) return;
   if (!$('#engineOverlay').hidden) return;
   closeSettings();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sdlg.open && !document.querySelector('dialog[open]:not(#settingsDialog)')) closeSettings(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && sdlg.open && !document.querySelector('dialog[open]:not(#settingsDialog), .mode-icon-pop')) closeSettings();
+});
 
 // Icons come from js/icon-library.js. Saved icon keys from the earlier picker still resolve there.
 function modeIconHtml(p) {
@@ -2199,7 +2410,8 @@ function renderModeList() {
       if (state.activeProfile === p.id) await switchMode('chill');
       state.profiles = state.profiles.filter((x) => x !== p);
       delete state.modeSettings?.[p.id];
-      await store.remove(p.apps.map((a) => 'icon:' + a.id));
+      const staleIcons = (p.apps || []).filter((a) => !isIconReferenced(a.id)).map((a) => 'icon:' + a.id);
+      if (staleIcons.length) await store.remove(staleIcons);
       save(); renderProfiles(); settingsUI.refresh();
     });
     row.append(del);
@@ -2213,7 +2425,7 @@ function renderModeList() {
   add.addEventListener('click', () => {
     const id = 'm_' + uid();
     const n = state.profiles.length + 1;
-    state.profiles.push({ id, name: `Mode ${n}`, apps: [], wallpaper: 'builtin', widgets: [] });
+    state.profiles.push({ id, name: `Mode ${n}`, apps: [], wallpaper: 'builtin', widgets: [], hasSeparate: !!state.settings.splitModes });
     if (state.settings.splitModes) state.modeSettings[id] = { ...state.settings };
     save(); renderProfiles(); settingsUI.refresh();
     box.querySelector('.mode-row:last-of-type input')?.select();
@@ -2935,8 +3147,9 @@ function episodeLabel(rec) {
 }
 
 function serviceIcon(svc) {
-  for (const p of state.profiles) {
-    for (const a of p.apps) {
+  const scopes = state.settings.splitModes ? state.profiles : [state.shared];
+  for (const p of scopes) {
+    for (const a of p?.apps || []) {
       if (svc.match.test(a.url)) {
         if (a.icon?.kind === 'remote') return a.icon.url;
         if (iconCache.has(a.id)) return iconCache.get(a.id);
@@ -3068,9 +3281,10 @@ const searchUI = createSearch({
   root: searchEl,
   // Apps from every mode, the current mode's first, without duplicates.
   getApps: () => {
+    if (!state.settings.splitModes) return barApps();
     const seen = new Set();
     const order = [profile(), ...state.profiles.filter((p) => p !== profile())];
-    return order.flatMap((p) => p.apps).filter((a) => (seen.has(a.url) ? false : seen.add(a.url)));
+    return order.flatMap((p) => p.apps || []).filter((a) => (seen.has(a.url) ? false : seen.add(a.url)));
   },
   iconFor: (a) => iconSrc(a),
   // With "Remember last service" off, a pick in the bar lasts for this tab only.
@@ -3114,14 +3328,18 @@ function showWidgetsFirst() {
 }
 const widgets = createWidgetLayer({
   layer: widgetLayer,
-  getList: () => (profile().widgets = profile().widgets || []),
+  getList: () => { const s = setup(); return (s.widgets = s.widgets || []); },
   save,
   getSettings: () => state.settings,
-  apps: { all: () => profile().apps, onBar: barApps, icon: iconSrc, changed: () => renderDock() },
+  apps: { all: () => barApps(), onBar: barApps, icon: iconSrc, changed: () => renderDock() },
   // The other modes, for a widget's right-click "Move to …".
   modes: {
-    others: () => (modesOn() ? state.profiles.filter((p) => p.id !== state.activeProfile).map((p) => ({ id: p.id, name: p.name })) : []),
-    listOf: (id) => { const p = state.profiles.find((x) => x.id === id); return p ? (p.widgets = p.widgets || []) : null; },
+    others: otherModes,
+    listOf: (id) => {
+      if (!state.settings.splitModes) return null;
+      const p = state.profiles.find((x) => x.id === id);
+      return p ? (p.widgets = p.widgets || []) : null;
+    },
   },
   // Imaginary rounded rectangle: under the mode switcher, above the Keep watching cards and bar.
   // Left and right edges line up with the mode switcher and the night button.
@@ -3152,15 +3370,141 @@ async function addGoogleFolder() {
   if (!list.length) return; // not signed in to Gmail yet: try again later
   state.gaccAdded = true;
   save();
-  if (!state.profiles.some((p) => (p.widgets || []).some((w) => w.type === 'gaccounts'))) {
+  const scopes = state.settings.splitModes ? state.profiles : [state.shared];
+  if (!scopes.some((p) => (p?.widgets || []).some((w) => w.type === 'gaccounts'))) {
     if (state.settings.widgetsShown === false) { state.settings.widgetsShown = true; applyWidgetsShown(); }
     widgets.add('gaccounts');
   }
 }
 
-/* ---------- "A new version is out" (js/updates.js) ---------- */
+/* ---------- "A new version is out" + Releases (js/updates.js) ---------- */
 let appVersion = '', updateFound = null, updateHint = 'Checks for a new version once a day';
+let releasesState = { status: 'idle', releases: [], error: '' };
 currentVersion().then((v) => { appVersion = v; });
+
+function formatUpdateError(err) {
+  if (err?.kind === 'config' || err?.kind === 'rate-limit' || err?.kind === 'http' || err?.kind === 'parse') {
+    return err.message;
+  }
+  return 'Couldn’t reach GitHub. Check your connection and try again.';
+}
+
+async function runUpdateCheck(btn) {
+  if (btn) btn.disabled = true;
+  updateHint = 'Checking GitHub…';
+  settingsUI.refresh();
+  try {
+    const res = await checkUpdateStatus({ force: true, ignoreDismissed: true });
+    releasesState = res.status === 'empty'
+      ? { status: 'empty', releases: [], error: '' }
+      : { status: 'ready', releases: res.releases, error: '' };
+    if (res.status === 'update') {
+      updateFound = res.latest;
+      updateHint = `Lumina Tab ${res.latest.version} is out (you have ${res.version || appVersion})`;
+      showUpdate({ again: true });
+    } else if (res.status === 'empty') {
+      updateFound = null;
+      updateHint = `No published releases yet on GitHub (current version ${res.version || appVersion})`;
+    } else {
+      updateFound = null;
+      updateHint = `You’re up to date (${res.version || appVersion})`;
+    }
+  } catch (err) {
+    updateHint = formatUpdateError(err);
+    if (releasesState.status === 'idle' || releasesState.status === 'loading') {
+      releasesState = { status: 'error', releases: [], error: updateHint };
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+    settingsUI.refresh();
+  }
+}
+
+async function loadReleases({ force = false } = {}) {
+  if (releasesState.status === 'loading') return;
+  if (!force && releasesState.status === 'ready') return;
+  releasesState = { status: 'loading', releases: [], error: '' };
+  settingsUI.refresh();
+  try {
+    const res = await fetchReleases();
+    releasesState = res.empty
+      ? { status: 'empty', releases: [], error: '' }
+      : { status: 'ready', releases: res.releases, error: '' };
+  } catch (err) {
+    releasesState = { status: 'error', releases: [], error: formatUpdateError(err) };
+  }
+  settingsUI.refresh();
+}
+
+function renderReleasesBox(box) {
+  if (!box) return;
+  box.innerHTML = '';
+  const head = document.createElement('div');
+  head.className = 'rel-head';
+  const title = document.createElement('span');
+  title.className = 's-title';
+  title.textContent = 'Releases';
+  const links = document.createElement('div');
+  links.className = 'rel-links';
+  for (const [label, href] of [['Repository', REPO_URL], ['GitHub Releases', RELEASES_URL]]) {
+    const a = document.createElement('a');
+    a.className = 'rel-link';
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = label;
+    links.append(a);
+  }
+  head.append(title, links);
+  box.append(head);
+
+  if (releasesState.status === 'idle' || releasesState.status === 'loading') {
+    const p = document.createElement('p');
+    p.className = 'rel-msg';
+    p.textContent = 'Loading releases from GitHub…';
+    box.append(p);
+    return;
+  }
+  if (releasesState.status === 'error') {
+    const row = document.createElement('div');
+    row.className = 'rel-err';
+    const p = document.createElement('span');
+    p.textContent = releasesState.error || 'Couldn’t reach GitHub.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn sm ghost';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', () => loadReleases({ force: true }));
+    row.append(p, retry);
+    box.append(row);
+    return;
+  }
+  if (releasesState.status === 'empty' || !releasesState.releases.length) {
+    const p = document.createElement('p');
+    p.className = 'rel-msg';
+    p.textContent = 'No releases have been published yet for Lumina Tab.';
+    box.append(p);
+    return;
+  }
+  const list = document.createElement('div');
+  list.className = 'rel-list';
+  for (const rel of releasesState.releases.slice(0, 5)) {
+    const item = document.createElement('a');
+    item.className = 'rel-item';
+    item.href = rel.notes;
+    item.target = '_blank';
+    item.rel = 'noopener noreferrer';
+    const ver = document.createElement('strong');
+    const vLabel = `v${rel.version}`;
+    ver.textContent = rel.title && rel.title !== vLabel && rel.title !== rel.version ? `${vLabel} · ${rel.title}` : vLabel;
+    const meta = document.createElement('span');
+    meta.className = 'rel-meta';
+    meta.textContent = rel.publishedAt ? new Date(rel.publishedAt).toLocaleDateString() : 'Release notes';
+    item.append(ver, meta);
+    list.append(item);
+  }
+  box.append(list);
+}
 function hideUpdate() {
   const el = $('#updNote');
   if (!el) return;
@@ -3168,11 +3512,9 @@ function hideUpdate() {
   setTimeout(() => el.remove(), 300);
 }
 const X_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>';
-const NOTE_SUB = (inPlace) => (inPlace
-  ? 'Installs in a few seconds. Your settings, notes and wallpapers stay.'
-  : 'Download it, unzip it over your BetterTab folder, then press ↻ on the extensions page.');
+const NOTE_SUB = 'Download it, unzip it over your Lumina Tab folder, then press ↻ on the extensions page. Your settings, notes and wallpapers stay.';
 
-/** The update card: BetterTab's icon, the version change, a progress bar while it installs. */
+/** The update card: Lumina Tab's icon and the new version, with a link to download it. */
 async function showUpdate({ again = false } = {}) {
   if (state.settings.updateCheck === false) return;
   const rel = again ? updateFound : await checkForUpdate().catch(() => null);
@@ -3183,7 +3525,6 @@ async function showUpdate({ again = false } = {}) {
   el.id = 'updNote';
   el.className = 'upd-note';
   el.setAttribute('role', 'status');
-  const inPlace = false; // installs go through the browser's download link
   el.innerHTML = `
     <div class="upd-top">
       <img class="upd-logo" src="assets/icon48.png" alt="">
@@ -3192,15 +3533,31 @@ async function showUpdate({ again = false } = {}) {
     </div>
     <p class="upd-sub"></p>
     <div class="upd-bar" hidden><span></span></div>
-    <div class="upd-btns">${inPlace ? '<button type="button" class="upd-btn primary wide" data-k="go">Update now</button>' : ''}<a class="upd-btn" target="_blank" rel="noopener" data-k="notes">What’s new</a><a class="upd-btn${inPlace ? '' : ' primary'}" target="_blank" rel="noopener" data-k="dl">Download</a></div>`;
-  el.querySelector('.upd-title').textContent = `BetterTab ${rel.version}`;
+    <div class="upd-btns"><a class="upd-btn" target="_blank" rel="noopener" data-k="notes">What’s new</a><a class="upd-btn primary" target="_blank" rel="noopener" data-k="dl">Download</a></div>`;
+  el.querySelector('.upd-title').textContent = `Lumina Tab ${rel.version}`;
   el.querySelector('.upd-ver').textContent = appVersion ? `You have ${appVersion}` : '';
-  el.querySelector('.upd-sub').textContent = NOTE_SUB(false);
+  el.querySelector('.upd-sub').textContent = NOTE_SUB;
   el.querySelector('[data-k="notes"]').href = rel.notes;
   el.querySelector('[data-k="dl"]').href = rel.download;
   el.querySelector('.upd-x').addEventListener('click', () => { dismissUpdate(rel.version); hideUpdate(); });
   document.body.append(el);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
+}
+
+/* One-time cleanup for the removed Tab groups widget. Its saved copies are deleted only when every entry has
+   exactly the shape that widget wrote; anything else stored under that key is left alone. Chrome's own tab
+   groups and bookmarks are never touched. */
+async function retireTabGroupsData() {
+  try {
+    const got = (await store.get('tg:saved'))['tg:saved'];
+    if (got !== undefined) {
+      const ours = Array.isArray(got) && got.every((e) => e && typeof e.id === 'string' && e.id.startsWith('sv_')
+        && typeof e.title === 'string' && Array.isArray(e.urls) && e.urls.every((u) => typeof u === 'string'));
+      if (ours) await store.remove('tg:saved');
+    }
+  } catch { /* storage unavailable: nothing is deleted */ }
+  // The removed self-updater kept a folder handle in its own IndexedDB database. Nothing else uses it.
+  try { indexedDB.deleteDatabase('bettertab-updater'); } catch { /* not available: harmless to skip */ }
 }
 
 async function boot() {
@@ -3209,12 +3566,14 @@ async function boot() {
   setTimeout(showWidgetsFirst, 1500); // and widgets show even if something below got stuck
   store.remove('watch:youtube'); // Keep watching no longer supports YouTube
   store.remove('gacc:seen');     // the old Gmail-page account list (accounts now come from Gmail's feed)
+  retireTabGroupsData();         // the removed Tab groups widget's saved copies, and the old updater's folder handle
   const got = await store.get('state');
   const firstNotes = !got.state?.notesAdded; // Notes was just added to the bar: keep that
+  const missingShared = !got.state?.shared;
   state = normalize(got.state?.profiles ? got.state : freshState());
-  if (state !== got.state || firstNotes) await store.set({ state });
-  // Load every mode's icons before widgets draw, so app folders show real icons, not letters.
-  await loadIcons(state.profiles.flatMap((p) => p.apps));
+  if (state !== got.state || firstNotes || missingShared) await store.set({ state });
+  // Load every mode's and shared setup's icons before widgets draw, so app folders show real icons, not letters.
+  await loadIcons([...(state.shared?.apps || []), ...state.profiles.flatMap((p) => p.apps || [])]);
   document.body.dataset.mode = state.activeProfile;
   applyTypeStyle();
   initSettings();
@@ -3222,6 +3581,7 @@ async function boot() {
   applyNight();
   applyWidgetsShown();
   applyToolbarVisibility();
+  applyHeaderVisibility();
   applySearchOn(); searchUI.refresh();
   tick();
   renderProfiles();
@@ -3259,12 +3619,14 @@ async function boot() {
     iconCache.clear();
     applyNight();
     applyWidgetsShown();
+    applyToolbarVisibility();
+    applyHeaderVisibility();
     applySearchOn();
     searchUI.refresh();
     renderProfiles();
     if (!document.activeElement?.closest?.('.widget')) widgets.reset();
     if (!document.querySelector('dialog[open]')) renderDock();
-    loadIcons(state.profiles.flatMap((p) => p.apps)); // folders in other spots catch up too
+    loadIcons([...(state.shared?.apps || []), ...state.profiles.flatMap((p) => p.apps || [])]); // folders in other spots catch up too
   });
 }
 boot();

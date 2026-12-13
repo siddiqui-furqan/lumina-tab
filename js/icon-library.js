@@ -130,7 +130,7 @@ export function iconSvg(key) {
   return k ? S(ICONS[k][2]) : '';
 }
 export const iconCategory = (key) => ICONS[resolve(key)]?.[0] || 'general';
-export const iconSearchText = (key) => `${key} ${ICONS[key]?.[1] || ''} ${iconCategory(key)}`;
+export const iconSearchText = (key) => `${key} ${ICONS[key]?.[1] || ''} ${iconCategory(key)}`.toLowerCase();
 
 /**
  * A picker panel: search, category chips, and every icon in its category (or all when searching).
@@ -140,9 +140,14 @@ export function iconGridPanel({ onPick, selected = null }) {
   const wrap = document.createElement('div');
   wrap.className = 'icon-panel';
   const search = document.createElement('input');
-  search.type = 'search'; search.className = 'icon-search'; search.placeholder = 'Search icons'; search.setAttribute('aria-label', 'Search icons');
+  search.type = 'search';
+  search.className = 'icon-search';
+  search.placeholder = 'Search icons';
+  search.setAttribute('aria-label', 'Search icons');
   const chips = document.createElement('div');
   chips.className = 'icon-chips';
+  chips.setAttribute('role', 'group');
+  chips.setAttribute('aria-label', 'Icon categories');
   const grid = document.createElement('div');
   grid.className = 'mode-icon-grid';
   let cat = 'all';
@@ -153,7 +158,10 @@ export function iconGridPanel({ onPick, selected = null }) {
       if (cat !== 'all' && iconCategory(key) !== cat) continue;
       if (q && !iconSearchText(key).includes(q)) continue;
       const b = document.createElement('button');
-      b.type = 'button'; b.innerHTML = iconSvg(key); b.title = key; b.setAttribute('aria-label', key);
+      b.type = 'button';
+      b.innerHTML = iconSvg(key);
+      b.title = key;
+      b.setAttribute('aria-label', key);
       if (selected === key) b.setAttribute('aria-pressed', 'true');
       b.addEventListener('click', () => onPick(key));
       grid.append(b);
@@ -163,7 +171,9 @@ export function iconGridPanel({ onPick, selected = null }) {
   const all = [['all', 'All'], ...ICON_CATEGORIES];
   for (const [id, label] of all) {
     const b = document.createElement('button');
-    b.type = 'button'; b.textContent = label; b.setAttribute('aria-pressed', String(id === cat));
+    b.type = 'button';
+    b.textContent = label;
+    b.setAttribute('aria-pressed', String(id === cat));
     b.addEventListener('click', () => {
       cat = id;
       chips.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -171,6 +181,21 @@ export function iconGridPanel({ onPick, selected = null }) {
     });
     chips.append(b);
   }
+  grid.addEventListener('keydown', (e) => {
+    const btns = [...grid.querySelectorAll('button')];
+    const i = btns.indexOf(document.activeElement);
+    if (i < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = Math.min(btns.length - 1, i + 1);
+    else if (e.key === 'ArrowLeft') next = Math.max(0, i - 1);
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = btns.length - 1;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const cols = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length);
+      next = e.key === 'ArrowDown' ? Math.min(btns.length - 1, i + cols) : Math.max(0, i - cols);
+    }
+    if (next >= 0 && next !== i) { e.preventDefault(); btns[next].focus(); }
+  });
   search.addEventListener('input', paint);
   wrap.append(search, chips, grid);
   paint();

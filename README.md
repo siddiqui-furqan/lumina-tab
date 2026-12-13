@@ -13,7 +13,7 @@
 - **Clock behind the scene.** The clock sits behind the mountains in the wallpaper, so it feels part of the picture. Drag it where you want it. With *Move widgets freely* off, it snaps to the same grid as your widgets.
 - **Modes.** Chill and Work each have their own apps, wallpaper, clock and widgets. Rename them and choose an icon for each.
 - **Dock.** Add apps with **+**, or drag a website link or tab onto the dock. Reorder them by dragging, and right-click for options.
-- **Widgets.** Weather, calendar, notes, a focus timer, world clock, GitHub contributions, Pinterest, a Gmail account list, bookmark folders, and your open tab groups. Each has its own size, layout and appearance settings.
+- **Widgets.** Weather, calendar, notes, a focus timer, world clock, GitHub contributions, Pinterest, a Gmail account list, bookmark folders (with your open tab groups marked on them). Each has its own size, layout and appearance settings.
 - **Wallpapers.** Use the built-in pictures, or add your own from your device or a public link, then frame it (drag to position, zoom to crop).
 - **3D Wallpaper Engine.** Turn a photo into a wallpaper where the clock sits behind its foreground, using a depth model you download once.
 - **Icons.** Pick from a library of icons for modes, widgets and dock shortcuts, or use your own picture.
@@ -67,7 +67,7 @@ Lumina Tab has no backend. It doesn't collect analytics, doesn't use cookies and
 | `favicon` | Shows the icons of the sites you add |
 | `geolocation` | Weather for your location (optional) |
 | `bookmarks` | Reads your Bookmarks bar folders for the Bookmark folders widget |
-| `tabs`, `tabGroups` | Reads and switches to your open tab groups for the Tab groups widget |
+| `tabs`, `tabGroups` | Marks open tab groups on the Bookmark folders widget, and opens or switches to them |
 | `<all_urls>` (host access) | Fetches icons and page details for the apps you add, from their own sites |
 
 ## Development
@@ -84,7 +84,7 @@ Useful checks before you commit:
 node --check js/app.js   # repeat for the other modules you changed
 ```
 
-The main files are `newtab.html` (page), `styles.css` (look), `js/app.js` (modes, dock, clock, wallpaper, settings), `js/widgets.js` (the floating widget layer), and `js/bookmark-widgets.js` (Bookmark folders and Tab groups).
+The main files are `newtab.html` (page), `styles.css` (look), `js/app.js` (modes, dock, clock, wallpaper, settings), `js/widgets.js` (the floating widget layer), and `js/bookmark-widgets.js` (Bookmark folders).
 
 ## Contributing
 
