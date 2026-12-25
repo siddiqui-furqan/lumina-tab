@@ -20,6 +20,13 @@ export const ENGINES = [
   { id: 'reddit', ph: 'Search Reddit or open an app', name: 'Reddit', host: 'reddit.com', url: (q) => `https://www.reddit.com/search/?q=${q}` },
 ];
 
+export function stepEngineIndex(currentIndex, total, direction) {
+  if (!total || total <= 0) return 0;
+  const cur = Number.isInteger(currentIndex) && currentIndex >= 0 ? currentIndex : 0;
+  const step = direction > 0 ? 1 : direction < 0 ? -1 : 0;
+  return (cur + step + total) % total;
+}
+
 const ICON = {
   search: '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/></g></svg>',
   chev: '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M7 10l5 5 5-5"/></svg>',
@@ -130,6 +137,27 @@ export function createSearch({ root, getApps, iconFor, getEngine, setEngine, get
     root.classList.toggle('menu-open', on);
     if (on) menu.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   });
+
+  // Mouse-wheel cycling directly over the search-engine selector only.
+  // Never hijacks page scroll, never opens the dropdown, and throttles rapid ticks.
+  let wheelLastAt = 0;
+  engineBtn.addEventListener('wheel', (ev) => {
+    const dy = ev.deltaY;
+    if (!dy) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const now = Date.now();
+    if (Math.abs(dy) < 4 || now - wheelLastAt < 100) return;
+    wheelLastAt = now;
+    const dir = dy > 0 ? 1 : -1;
+    const curIdx = ENGINES.findIndex((e) => e.id === engine().id);
+    const next = ENGINES[stepEngineIndex(curIdx, ENGINES.length, dir)];
+    if (!next || next.id === engine().id) return;
+    setEngine(next.id);
+    paintEngine();
+    update();
+    if (root.classList.contains('menu-open')) renderMenu();
+  }, { passive: false });
 
   /* ---------- results ---------- */
   function update() {

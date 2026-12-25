@@ -9,7 +9,7 @@
 <p><strong>A new tab that feels like a quiet place, not another to-do list.</strong></p>
 
 <p>
-  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.0.1"><img src="https://img.shields.io/github/v/release/siddiqui-furqan/lumina-tab?label=release&color=6366f1" alt="Lumina Tab v1.0.1"></a>
+  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.1.0"><img src="https://img.shields.io/github/v/release/siddiqui-furqan/lumina-tab?label=release&color=6366f1" alt="Lumina Tab v1.1.0"></a>
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
   <img src="https://img.shields.io/badge/architecture-local--first-10b981" alt="Local-first">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT License"></a>
@@ -17,7 +17,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/download/v1.0.1/Lumina-Tab-v1.0.1.zip"><img src="https://img.shields.io/badge/Download%20v1.0.1-Lumina--Tab--v1.0.1.zip-6366f1?style=for-the-badge&logo=googlechrome&logoColor=white" height="42" alt="Download Lumina Tab v1.0.1"></a>
+  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/download/v1.1.0/Lumina-Tab-v1.1.0.zip"><img src="https://img.shields.io/badge/Download%20v1.1.0-Lumina--Tab--v1.1.0.zip-6366f1?style=for-the-badge&logo=googlechrome&logoColor=white" height="42" alt="Download Lumina Tab v1.1.0"></a>
 </p>
 
 <p>
@@ -42,10 +42,29 @@
 ## Showcase
 
 <div align="center">
-  <img src="assets/screenshots/lumina-home.jpg" width="880" alt="Lumina Tab Chill mode showing the depth-layered clock behind dusk hills, search bar, and app dock">
+  <img src="assets/screenshots/lumina-v11-alpine-night.jpg" width="880" alt="Lumina Tab Chill mode showing Alpine Night with the depth-layered clock behind twin peaks, search bar, and app dock">
   <br>
-  <sub><b>Chill mode:</b> depth-layered clock tucked behind the horizon, unified search bar, and glass app dock.</sub>
+  <sub><b>Lumina Horizon — Alpine Night (Chill mode):</b> depth-layered clock tucked behind twin alpine silhouettes, frosted search bar, and glass app dock.</sub>
 </div>
+
+<br>
+
+<table>
+  <tr>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/lumina-v11-cloudline-alps.jpg" alt="Cloudline Alps with auto-dark depth-layered clock"><br>
+      <sub><b>Cloudline Alps</b><br>Golden clouds with automatic dark clock contrast.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/lumina-v11-collections.jpg" alt="Settings Wallpaper panel with Lumina Horizon collections and slideshow"><br>
+      <sub><b>Collections &amp; Slideshow</b><br>Create collections, reorder scenes, and rotate automatically.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/lumina-v11-dock-hidden.jpg" alt="Dock with Settings and Add controls hidden with zero layout shift"><br>
+      <sub><b>Minimal dock controls</b><br>Optional right-edge hover reveal with zero icon shift.</sub>
+    </td>
+  </tr>
+</table>
 
 <br>
 
@@ -57,7 +76,7 @@ New tab pages usually fall into one of two extremes: a stark blank screen or a c
   <tr>
     <td width="33%" valign="top">
       <strong>Depth-first design</strong><br>
-      <sub>Four built-in layered scenes plus an optional on-device 3D depth engine for your own photos.</sub>
+      <sub>Five original <b>Lumina Horizon</b> layered scenes plus an optional on-device 3D depth engine for your own photos.</sub>
     </td>
     <td width="33%" valign="top">
       <strong>Zero build step</strong><br>
@@ -77,9 +96,9 @@ New tab pages usually fall into one of two extremes: a stark blank screen or a c
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Scenes &amp; Depth Clock</h3>
-      <p>Pick from <em>Mountains</em>, <em>Dusk</em>, <em>Glen</em>, and <em>Mist</em> with pre-cut foreground layers, or upload custom photos with interactive framing and zoom. Download the optional on-device <strong>3D Wallpaper Engine</strong> (~27 MB Depth Anything V2 Small ONNX model) to generate depth cutouts locally.</p>
-      <p><sub>Drag the clock freely or snap to the grid · 12/24h, seconds, fade, weight, and auto-contrast</sub></p>
+      <h3>Lumina Horizon, Collections &amp; Slideshow</h3>
+      <p>Enjoy five original layered scenes — <em>Cerro Torre</em>, <em>Desert Solstice</em>, <em>Lofoten Fjord</em>, <em>Alpine Night</em>, and <em>Cloudline Alps</em> — or organize built-in and uploaded wallpapers into multiple independent <strong>Collections</strong> without duplicating blobs. Rotate manually, on each new tab, or on a timed slideshow (5 min–24h) with sequential/random ordering and cross-tab coordination.</p>
+      <p><sub>Optional on-device 3D Wallpaper Engine (~27 MB) · Legacy scenes remain preserved for existing users</sub></p>
     </td>
     <td width="50%" valign="top">
       <h3>Modes &amp; Separate Setups</h3>
@@ -90,8 +109,8 @@ New tab pages usually fall into one of two extremes: a stark blank screen or a c
   <tr>
     <td width="50%" valign="top">
       <h3>Dock, Search &amp; Live Picker</h3>
-      <p>Drop tabs or URLs directly onto the dock, switch between <strong>Bar</strong> and <strong>Drawer</strong> layouts, and search your apps or the web (Google, DuckDuckGo, Bing, Claude, ChatGPT, Perplexity, and more) from one bar—or just start typing anywhere.</p>
-      <p><sub>Strict icon identity matching · Searchable vector and custom icon picker</sub></p>
+      <p>Drop tabs or URLs directly onto the dock, switch between <strong>Bar</strong> and <strong>Drawer</strong> layouts, optionally collapse Settings &amp; <code>+</code> until you hover the dock’s right edge (<strong>Toolbar → Dock controls visibility</strong>), and scroll the mouse wheel directly over the search-engine pill to switch providers instantly.</p>
+      <p><sub>Strict icon identity matching · Searchable vector and custom icon picker · Zero-shift dock controls</sub></p>
     </td>
     <td width="50%" valign="top">
       <h3>15 Built-in Widgets &amp; Presets</h3>
@@ -241,6 +260,7 @@ node --test tests/*.test.mjs
 | `manifest.json` | Extension manifest (MV3), background worker, permissions, and content scripts |
 | `newtab.html`, `styles.css` | New Tab markup, glass dialogs, themes, and responsive layout |
 | `js/app.js` | Bootstrapping, recovery screen, modes/Separate setups, dock, clock, presets, and settings |
+| `js/wallpaper-collections.js` | Wallpaper collection CRUD, slideshow rotation, and multi-tab coordination |
 | `js/background.js` | MV3 service worker for background Gmail Atom feed checks and DNR session rule |
 | `js/icons.js`, `js/icon-library.js`, `js/picker-utils.js` | Icon pipeline, picker search/cache helpers, and vector icon picker |
 | `js/backup.js`, `js/unzip.js` | ZIP v2 backup/restore with archive bounds checks and transactional rollback |
@@ -249,6 +269,19 @@ node --test tests/*.test.mjs
 | `engine.html`, `engine.css`, `js/engine.js`, `vendor/ort/` | Optional local 3D Wallpaper Engine |
 
 </details>
+
+---
+
+## What’s New in v1.1.0
+
+- **Lumina Horizon** default collection — five original 2560×1440 layered landscapes (*Cerro Torre*, *Desert Solstice*, *Lofoten Fjord*, *Alpine Night*, and *Cloudline Alps*).
+- **Wallpaper Collections** — create, rename, delete, reorder, and activate independent collections without duplicating uploaded blobs.
+- **Automatic Slideshow** — Manual, Timed (`5 min–24h`), and *On each new tab* rotation with multi-tab Web Locks coordination and pre-boot resolution.
+- **Dock controls visibility** — optional right-edge hover reveal under **Settings → Toolbar** with smooth glass contraction and unclipped popups.
+- **Search-engine wheel cycling** — scroll directly over the search-engine selector to cycle through providers.
+- **Widget removal reliability** — safe ID-based removal and move-to-mode guards, *Remove widget* in the widget Settings popup, and save flushing on hide/unload.
+
+See the full details in [RELEASE_NOTES_v1.1.0.md](RELEASE_NOTES_v1.1.0.md).
 
 ---
 
@@ -268,6 +301,6 @@ Lumina Tab is built upon **BetterTab** by [Rahul](https://github.com/rahul-codes
 
 <br>
 
-<sub>Released under the <a href="LICENSE">MIT License</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.0.1">Download v1.0.1</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/issues">Report an issue</a></sub>
+<sub>Released under the <a href="LICENSE">MIT License</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.1.0">Download v1.1.0</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/issues">Report an issue</a></sub>
 
 </div>

@@ -1066,6 +1066,20 @@ export function showMoveModeMenu(menuEl, others) {
 /** A widget type this build can draw. Inherited names such as "constructor" are not types. */
 export const isKnownWidget = (type) => typeof type === 'string' && Object.hasOwn(WIDGET_TYPES, type);
 
+/** Safely remove a widget by stable ID from a list; returns the removed widget or null if absent. */
+export function removeWidgetFromList(list, widget) {
+  if (!Array.isArray(list) || !widget) return null;
+  const idx = widget.id ? list.findIndex((item) => item?.id === widget.id) : list.indexOf(widget);
+  if (idx === -1) return null;
+  return list.splice(idx, 1)[0] ?? null;
+}
+
+/** Safely check whether a widget still belongs to a list by stable ID (or reference if un-ID'd). */
+export function hasWidgetInList(list, widget) {
+  if (!Array.isArray(list) || !widget) return false;
+  return widget.id ? list.some((item) => item?.id === widget.id) : list.includes(widget);
+}
+
 export function createWidgetLayer({ layer, getList, save, getBounds, getSettings, apps, modes }) {
   // The area widgets may occupy: below the mode switcher, above the cards and bar.
   const bounds = (opts) => (getBounds ? getBounds(opts) : { left: 8, top: 8, right: innerWidth - 8, bottom: innerHeight - 8 });
@@ -1392,11 +1406,16 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
   }
 
   async function remove(w) {
-    const hasData = w.type === 'todo' && w.data.items?.length;
-    if (hasData && !(await uiConfirm({ title: 'Remove this widget?', message: 'Its tasks are removed too.', confirmLabel: 'Remove', danger: true }))) return;
-    const list = getList();
-    list.splice(list.indexOf(w), 1);
+    const sourceList = getList();
+    if (!hasWidgetInList(sourceList, w)) return false;
+    const hasData = w.type === 'todo' && w.data?.items?.length;
+    if (hasData && !(await uiConfirm({ title: 'Remove this widget?', message: 'Its tasks are removed too.', confirmLabel: 'Remove', danger: true }))) return false;
+    if (getList() !== sourceList) return false;
+    const removed = removeWidgetFromList(sourceList, w);
+    if (!removed) return false;
+    if (menuFor?.id === removed.id) closeMenu();
     save(); render();
+    return true;
   }
 
   // Redraw one widget after a setting changed, keeping its place.
@@ -1558,6 +1577,9 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     }
     if (own.length && type.connect) menu.append(Object.assign(document.createElement('div'), { className: 'w-menu-section', textContent: 'More' }));
     for (const it of own) menu.append(menuRow(w, it));
+    const foot = menuRow(w, { actions: [{ label: 'Remove widget', danger: true, run: () => remove(w), keepClosed: true }] });
+    foot.classList.add('w-menu-foot');
+    menu.append(foot);
   }
 
   /* ---------- App folder: "Add apps" popup (same look as the settings menu) ---------- */
@@ -2139,9 +2161,10 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
 
   // Send a widget to another mode: same spot there if it's free, else the nearest free one.
   function moveToMode(w, modeId) {
+    const list = getList();
     const target = modes?.listOf(modeId);
     const name = modes?.others().find((m) => m.id === modeId)?.name || 'that mode';
-    if (!target) return;
+    if (!target || target === list || !hasWidgetInList(list, w)) return;
     if (usedCells(target) + cellCount(w) > capacity()) return showNoRoom(`${name} has no widget space left`);
     const g = grid();
     const [cw, ch] = cellsOf(w);
@@ -2149,13 +2172,13 @@ export function createWidgetLayer({ layer, getList, save, getBounds, getSettings
     const want = w.gx != null ? { x: w.gx, y: w.gy } : { x: g.across - cw, y: 0 };
     const p = fitsAt(g, taken, want.x, want.y, cw, ch) ? want : nearestSpot(g, taken, want.x, want.y, cw, ch);
     if (!p) return showNoRoom(`No space for it in ${name}`);
-    const list = getList();
-    list.splice(list.indexOf(w), 1);
+    const removed = removeWidgetFromList(list, w);
+    if (!removed) return;
     const at = cellPx(g, p);
-    w.gx = p.x; w.gy = p.y; w.x = at.x / innerWidth; w.y = at.y / innerHeight;
-    target.push(w);
+    removed.gx = p.x; removed.gy = p.y; removed.x = at.x / innerWidth; removed.y = at.y / innerHeight;
+    target.push(removed);
     save(); render();
-    if (w.type === 'folder') apps?.changed?.();
+    if (removed.type === 'folder') apps?.changed?.();
     showNoRoom(`Moved to ${name}`);
   }
 

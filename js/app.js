@@ -20,6 +20,14 @@ import { iconGridPanel, iconSvg as libIconSvg } from './icon-library.js';
 import { createBackupArchive, parseBackupFile, applyBackupPlan } from './backup.js';
 import { BUILTIN_PRESETS, createCustomPreset, applyPreset, renameCustomPreset, deleteCustomPreset } from './presets.js';
 import { hostOf, isPopCacheFresh, resolvePickerDisplaySrc, filterPopularApps, filterWidgetEntries } from './picker-utils.js';
+import {
+  DEFAULT_COLLECTION_ID, DEFAULT_WALLPAPER_IDS, DEFAULT_SLIDESHOW_INTERVALS,
+  makeDefaultCollection, makeDefaultSlideshow, normalizeSlideshow,
+  ensureCollections, getCollection, createCollection, renameCollection, deleteCollection,
+  addWallpaperToCollection, removeWallpaperFromCollection, removeWallpaperFromAllCollections,
+  reorderCollectionItems, resolveCollectionItems, coordinateSlideshowAdvance,
+  slideshowStateKey, formatIntervalLabel,
+} from './wallpaper-collections.js';
 
 // Built-in Notes app: a tile like any other, opening the notes overlay (newtab.html#notes).
 const NOTES_URL = new URL('newtab.html#notes', location.href).href;
@@ -68,6 +76,7 @@ const DEFAULT_SETTINGS = {
   showNightBtn: true,
   showWidgetsBtn: true,
   headerVisibility: 'always', // 'always' | 'hover'
+  dockControlsVisibility: 'always', // 'always' | 'hover'
 };
 
 // Services that can show a "Keep watching" card. To add one: a content-script
@@ -193,6 +202,16 @@ function normalize(st) {
   }
   st.notesAdded = true;
   if (!Array.isArray(st.presets)) st.presets = [];
+  st.wallCollections = ensureCollections(st.wallCollections);
+  if (!st.v11AlpsDefault) {
+    const defCol = st.wallCollections.find((c) => c.id === DEFAULT_COLLECTION_ID && c.builtin);
+    if (defCol && defCol.items.includes('lumina-tatra') && !defCol.items.includes('lumina-alps')) {
+      defCol.items = defCol.items.map((id) => (id === 'lumina-tatra' ? 'lumina-alps' : id));
+    }
+    st.v11AlpsDefault = true;
+  }
+  st.shared.slideshow = normalizeSlideshow(st.shared.slideshow);
+  for (const p of st.profiles) p.slideshow = normalizeSlideshow(p.slideshow);
   // Older versions had one wallpaper for everything.
   const legacyWall = st.settings.wallpaper;
   for (const p of st.profiles) if (!p.wallpaper) p.wallpaper = legacyWall || 'builtin';
@@ -347,8 +366,8 @@ function freshState() {
     id: m.id, name: m.name,
     apps: m.defaults.map(([name, url]) => ({ id: uid(), name, url, icon: null })),
     widgets: [],
-    wallpaper: m.id === 'chill' ? 'dusk' : 'builtin',
-    ...(m.id === 'chill' ? { clock: { clockFade: 30 } } : {}), // Dusk looks best with the clock fading into the hills
+    wallpaper: m.id === 'chill' ? 'lumina-alpine-night' : 'lumina-cerro',
+    slideshow: makeDefaultSlideshow(),
   }));
   return {
     v: 2,
@@ -360,8 +379,10 @@ function freshState() {
       widgets: [],
       showSearch: true,
       showWatch: true,
+      slideshow: makeDefaultSlideshow(),
     },
-    prairieDefault: true, duskDefault: true, wxLocSet: true,
+    wallCollections: [makeDefaultCollection()],
+    prairieDefault: true, duskDefault: true, wxLocSet: true, v11Wallpapers: true,
   };
 }
 
@@ -400,15 +421,24 @@ let selfWrite = false;
 store.onQuota(() => {
   uiAlert({ title: 'Storage is full', message: 'Chrome can’t save more to this extension. Your current settings and apps are kept. Remove a large wallpaper to free space, then try again.' });
 });
+function flushSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  selfWrite = true;
+  store.set({ state }).finally(() => {
+    setTimeout(() => (selfWrite = false), 50);
+  });
+}
 function save() {
   stashClock();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    selfWrite = true;
-    await store.set({ state });
-    setTimeout(() => (selfWrite = false), 50);
-  }, 60);
+  saveTimer = setTimeout(flushSave, 60);
 }
+addEventListener('pagehide', flushSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushSave();
+});
 
 async function loadIcons(apps) {
   const keys = apps.filter((a) => a.icon?.kind === 'data' && !iconCache.has(a.id)).map((a) => 'icon:' + a.id);
@@ -819,6 +849,75 @@ function applyHeaderVisibility() {
   const hover = state.settings.headerVisibility === 'hover';
   document.body.classList.toggle('tb-hover', hover);
   if (!hover) $('.topbar')?.classList.remove('touch-open');
+}
+let dockRevealTimer = null;
+let dockHideTimer = null;
+let dockEdgeBound = false;
+function clearDockTimers() {
+  clearTimeout(dockRevealTimer); dockRevealTimer = null;
+  clearTimeout(dockHideTimer); dockHideTimer = null;
+}
+function setDockControlsRevealed(on) {
+  const fixed = $('#dockFixed');
+  if (!fixed) return;
+  fixed.classList.toggle('revealed', !!on);
+}
+function bindDockEdgeControls() {
+  if (dockEdgeBound) return;
+  const fixed = $('#dockFixed');
+  const zone = $('#dockEdgeZone');
+  if (!fixed || !zone) return;
+  dockEdgeBound = true;
+  const scheduleHide = () => {
+    clearTimeout(dockRevealTimer); dockRevealTimer = null;
+    if (state.settings.dockControlsVisibility !== 'hover') return;
+    if (fixed.matches(':focus-within')) return;
+    clearTimeout(dockHideTimer);
+    dockHideTimer = setTimeout(() => {
+      if (!fixed.matches(':hover') && !zone.matches(':hover') && !fixed.matches(':focus-within')) {
+        setDockControlsRevealed(false);
+      }
+    }, 450);
+  };
+  zone.addEventListener('pointerenter', (e) => {
+    if (state.settings.dockControlsVisibility !== 'hover') return;
+    if (e.pointerType === 'touch') { setDockControlsRevealed(true); return; }
+    clearTimeout(dockHideTimer); dockHideTimer = null;
+    if (fixed.classList.contains('revealed')) return;
+    clearTimeout(dockRevealTimer);
+    dockRevealTimer = setTimeout(() => {
+      dockRevealTimer = null;
+      if (state.settings.dockControlsVisibility === 'hover' && zone.matches(':hover')) {
+        setDockControlsRevealed(true);
+      }
+    }, 1000);
+  });
+  zone.addEventListener('pointerleave', scheduleHide);
+  fixed.addEventListener('pointerenter', () => {
+    if (state.settings.dockControlsVisibility !== 'hover') return;
+    if (fixed.classList.contains('revealed')) { clearTimeout(dockHideTimer); dockHideTimer = null; }
+  });
+  fixed.addEventListener('pointerleave', scheduleHide);
+  fixed.addEventListener('focusin', () => {
+    if (state.settings.dockControlsVisibility !== 'hover') return;
+    clearDockTimers();
+    setDockControlsRevealed(true);
+  });
+  fixed.addEventListener('focusout', () => {
+    if (state.settings.dockControlsVisibility !== 'hover') return;
+    setTimeout(() => {
+      if (!fixed.matches(':focus-within') && !fixed.matches(':hover') && !zone.matches(':hover')) {
+        setDockControlsRevealed(false);
+      }
+    }, 120);
+  });
+}
+function applyDockControlsVisibility() {
+  bindDockEdgeControls();
+  const hover = state.settings.dockControlsVisibility === 'hover';
+  document.body.classList.toggle('dock-ctrl-hover', hover);
+  clearDockTimers();
+  if (!hover) setDockControlsRevealed(false);
 }
 function applyToolbarVisibility() {
   for (const [key, sel] of TOOLBAR_CONTROLS) {
@@ -1933,12 +2032,28 @@ const SETTINGS = [
     id: 'wallpaper',
     title: 'Wallpaper',
     icon: ICON.wallpaper,
-    summary: () => `${modesOn() ? profile().name + ': ' : ''}${currentWallRec?.name || BUILTINS[profile().wallpaper]?.name || 'Mountains'}${state.settings.wallBlur ? ' · blurred' : ''}`,
+    summary: () => {
+      const col = getCollection(state.wallCollections, slideshowCfg().collectionId);
+      const ss = slideshowCfg();
+      const base = `${modesOn() ? profile().name + ': ' : ''}${currentWallRec?.name || BUILTINS[profile().wallpaper]?.name || 'Alpine Night'}`;
+      const rot = ss.mode === 'timed' ? ` · ${ss.paused ? 'paused' : formatIntervalLabel(ss.intervalMinutes)}` : ss.mode === 'newtab' ? ` · ${ss.paused ? 'paused' : 'new tab'}` : '';
+      return `${base}${state.settings.wallBlur ? ' · blurred' : ''}${col ? ` · ${col.name}` : ''}${rot}`;
+    },
     items: [
       {
         type: 'custom',
         render: (el) => { el.innerHTML = '<div class="s-hint wall-for" id="wallFor"></div><div class="wall-grid" id="wallGrid"></div>'; },
         refresh: () => { $('#wallFor').textContent = modesOn() ? `Wallpaper for ${profile().name} mode` : 'Wallpaper'; renderWallGrid(); },
+      },
+      {
+        type: 'custom',
+        render: (el) => { el.innerHTML = '<div class="wc-panel" id="wallCollectionsPanel"></div>'; },
+        refresh: () => renderCollectionsPanel(),
+      },
+      {
+        type: 'custom',
+        render: (el) => { el.innerHTML = '<div class="ss-panel" id="wallSlideshowPanel"></div>'; },
+        refresh: () => renderSlideshowPanel(),
       },
       {
         type: 'custom',
@@ -2006,7 +2121,10 @@ const SETTINGS = [
     summary: () => {
       const hidden = TOOLBAR_CONTROLS.filter(([k]) => state.settings[k] === false).length;
       const base = hidden ? `${hidden} hidden · Ctrl+, opens settings` : 'All buttons shown';
-      return state.settings.headerVisibility === 'hover' ? `${base} · Header on hover` : base;
+      const parts = [base];
+      if (state.settings.headerVisibility === 'hover') parts.push('Header on hover');
+      if (state.settings.dockControlsVisibility === 'hover') parts.push('Dock controls on hover');
+      return parts.join(' · ');
     },
     items: [
       {
@@ -2016,6 +2134,14 @@ const SETTINGS = [
           : 'Keep mode switcher, widgets and night buttons visible'),
         options: [{ value: 'always', label: 'Always visible' }, { value: 'hover', label: 'Show on hover' }],
         onChange: () => applyHeaderVisibility(),
+      },
+      {
+        type: 'segment', key: 'dockControlsVisibility', label: 'Dock controls visibility',
+        hint: () => (state.settings.dockControlsVisibility === 'hover'
+          ? 'Settings and + collapse until you hover the dock’s right edge (~1s) or focus with keyboard'
+          : 'Keep Settings and + always visible on the dock'),
+        options: [{ value: 'always', label: 'Always visible' }, { value: 'hover', label: 'Hide until needed' }],
+        onChange: () => applyDockControlsVisibility(),
       },
       { type: 'toggle', key: 'showSettingsBtn', label: 'Settings button', hint: 'Open settings anytime with Ctrl+,', onChange: () => applyToolbarVisibility() },
       { type: 'toggle', key: 'showAddBtn', label: 'Add button (+)', hint: 'Add apps and widgets', onChange: () => applyToolbarVisibility() },
@@ -2718,12 +2844,63 @@ function renderModeList() {
 
 // Built-in wallpapers. fg: a cut-out picture drawn over the clock; mask: the same photo again,
 // cut to the mask's shape (white = in front of the clock).
-const BUILTINS = {
-  builtin: { name: 'Mountains', bg: 'assets/wallpaper.jpg', fg: 'assets/wallpaper-fg.webp', thumb: 'assets/wallpaper-thumb.jpg' },
-  dusk: { name: 'Dusk', bg: 'assets/wallpaper-dusk.jpg', fg: 'assets/wallpaper-dusk-fg.webp', thumb: 'assets/wallpaper-dusk-thumb.jpg', clockTop: 20, clockFade: 30 },
-  glen: { name: 'Glen', bg: 'assets/wallpaper-glen.jpg', fg: 'assets/wallpaper-glen-fg.webp', thumb: 'assets/wallpaper-glen-thumb.jpg', clockTop: 13.5, clockFade: 20 },
-  mist: { name: 'Mist', bg: 'assets/wallpaper-mist.jpg', fg: 'assets/wallpaper-mist-fg.webp', thumb: 'assets/wallpaper-mist-thumb.jpg', clockTop: 10, clockFade: 20 },
+// Lumina Tab v1.1.0 original default collection ("Lumina Horizon"):
+const LUMINA_BUILTINS = {
+  'lumina-cerro': {
+    name: 'Cerro Torre',
+    description: 'Granite spires beneath crisp alpine skies',
+    bg: 'assets/lumina-cerro.jpg',
+    fg: 'assets/lumina-cerro-fg.webp',
+    thumb: 'assets/lumina-cerro-thumb.jpg',
+    clockTop: 15,
+    clockFade: 10,
+  },
+  'lumina-solstice': {
+    name: 'Desert Solstice',
+    description: 'Twilight rock cairns framed by a warm coral sun',
+    bg: 'assets/lumina-solstice.jpg',
+    fg: 'assets/lumina-solstice-fg.webp',
+    thumb: 'assets/lumina-solstice-thumb.jpg',
+    clockTop: 16,
+    clockFade: 0,
+  },
+  'lumina-lofoten': {
+    name: 'Lofoten Fjord',
+    description: 'Layered Nordic ridges under sunlit slate clouds',
+    bg: 'assets/lumina-lofoten.jpg',
+    fg: 'assets/lumina-lofoten-fg.webp',
+    thumb: 'assets/lumina-lofoten-thumb.jpg',
+    clockTop: 14,
+    clockFade: 10,
+  },
+  'lumina-alpine-night': {
+    name: 'Alpine Night',
+    description: 'Milky Way stars mirrored across still alpine water',
+    bg: 'assets/lumina-alpine-night.jpg',
+    fg: 'assets/lumina-alpine-night-fg.webp',
+    thumb: 'assets/lumina-alpine-night-thumb.jpg',
+    clockTop: 11,
+    clockFade: 10,
+  },
+  'lumina-alps': {
+    name: 'Cloudline Alps',
+    description: 'Snow-capped peaks rising above golden clouds',
+    bg: 'assets/lumina-alps.jpg',
+    fg: 'assets/lumina-alps-fg.webp',
+    thumb: 'assets/lumina-alps-thumb.jpg',
+    clockTop: 10,
+    clockFade: 0,
+  },
 };
+// Legacy scenes kept for backward compatibility with existing setups & backups.
+const LEGACY_BUILTINS = {
+  'lumina-tatra': { name: 'Tatra Dusk', bg: 'assets/lumina-tatra.jpg', fg: 'assets/lumina-tatra-fg.webp', thumb: 'assets/lumina-tatra-thumb.jpg', clockTop: 3.5, clockFade: 0, legacy: true },
+  builtin: { name: 'Mountains', bg: 'assets/wallpaper.jpg', fg: 'assets/wallpaper-fg.webp', thumb: 'assets/wallpaper-thumb.jpg', legacy: true },
+  dusk: { name: 'Dusk', bg: 'assets/wallpaper-dusk.jpg', fg: 'assets/wallpaper-dusk-fg.webp', thumb: 'assets/wallpaper-dusk-thumb.jpg', clockTop: 20, clockFade: 30, legacy: true },
+  glen: { name: 'Glen', bg: 'assets/wallpaper-glen.jpg', fg: 'assets/wallpaper-glen-fg.webp', thumb: 'assets/wallpaper-glen-thumb.jpg', clockTop: 13.5, clockFade: 20, legacy: true },
+  mist: { name: 'Mist', bg: 'assets/wallpaper-mist.jpg', fg: 'assets/wallpaper-mist-fg.webp', thumb: 'assets/wallpaper-mist-thumb.jpg', clockTop: 10, clockFade: 20, legacy: true },
+};
+const BUILTINS = { ...LUMINA_BUILTINS, ...LEGACY_BUILTINS };
 const DEFAULT_CLOCK_TOP = 14; // vh
 let currentWallRec = null;    // the saved record of the wallpaper on screen (null = built-in)
 
@@ -3131,19 +3308,30 @@ function useWallpaper(id) {
 let thumbUrls = [];
 async function renderWallGrid() {
   const grid = $('#wallGrid');
+  if (!grid) return;
   thumbUrls.forEach(URL.revokeObjectURL); thumbUrls = [];
   let mine = [];
   try { mine = await listWallpapers(); } catch { /* storage unavailable */ }
-  const items = [...['dusk', 'glen', 'mist', 'builtin'].map((id) => ({ id, name: BUILTINS[id].name, thumb: BUILTINS[id].thumb })),
-    ...mine.map((w) => { const u = URL.createObjectURL(w.thumb); thumbUrls.push(u); return { id: w.id, name: w.name, thumb: u, mine: true, clockFade: w.clockFade }; })];
+  const mineItems = mine.map((w) => {
+    const u = URL.createObjectURL(w.thumb);
+    thumbUrls.push(u);
+    return { id: w.id, name: w.name, thumb: u, mine: true, clockFade: w.clockFade };
+  });
+  const activeId = profile().wallpaper || 'lumina-alpine-night';
+  const showLegacy = !!(LEGACY_BUILTINS[activeId]);
+  const builtinIds = [...DEFAULT_WALLPAPER_IDS, ...(showLegacy ? Object.keys(LEGACY_BUILTINS) : [])];
+  const items = [
+    ...builtinIds.map((id) => ({ id, name: BUILTINS[id].name, description: BUILTINS[id].description || '', thumb: BUILTINS[id].thumb })),
+    ...mineItems,
+  ];
   grid.innerHTML = '';
   for (const it of items) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'wall-item';
     b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String((profile().wallpaper || 'builtin') === it.id));
-    b.title = it.name;
+    b.setAttribute('aria-checked', String(activeId === it.id));
+    b.title = it.description ? `${it.name} — ${it.description}` : it.name;
     const im = document.createElement('img'); im.src = it.thumb; im.alt = '';
     const nm = document.createElement('span'); nm.className = 'wi-name'; nm.textContent = it.name;
     b.append(im, nm);
@@ -3153,8 +3341,9 @@ async function renderWallGrid() {
       x.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>';
       x.addEventListener('click', async (e) => {
         e.stopPropagation();
-        if (!(await uiConfirm({ title: `Delete “${it.name}”?`, message: 'Modes using it switch back to Mountains.', confirmLabel: 'Delete wallpaper', danger: true }))) return;
+        if (!(await uiConfirm({ title: `Delete “${it.name}”?`, message: 'Modes using it switch back to Alpine Night. It is also removed from collections.', confirmLabel: 'Delete wallpaper', danger: true }))) return;
         await deleteWallpaper(it.id);
+        state.wallCollections = removeWallpaperFromAllCollections(state.wallCollections, it.id);
         const oldEntry = wallCache.get(it.id);
         if (oldEntry) {
           wallCache.delete(it.id);
@@ -3163,18 +3352,20 @@ async function renderWallGrid() {
         }
         for (const p of state.profiles) if (p.wallpaper === it.id) {
           if (p.wallClocks) delete p.wallClocks[it.id];
-          p.wallpaper = 'builtin';
+          p.wallpaper = 'lumina-alpine-night';
         }
         loadClock();
         applyTypeStyle();
         save(); applyWallpaper();
         renderWallGrid();
+        renderCollectionsPanel();
+        renderSlideshowPanel();
       });
       b.append(x);
     }
     b.addEventListener('click', () => {
       useWallpaper(it.id);
-      grid.querySelectorAll('.wall-item').forEach((el) => el.setAttribute('aria-checked', String((profile().wallpaper || 'builtin') === it.id && el === b)));
+      grid.querySelectorAll('.wall-item').forEach((el) => el.setAttribute('aria-checked', String((profile().wallpaper || 'lumina-alpine-night') === it.id && el === b)));
     });
     grid.append(b);
   }
@@ -3186,6 +3377,593 @@ async function renderWallGrid() {
   add.addEventListener('click', () => openWallSource(add));
   grid.append(add);
 }
+
+/* ==================== Wallpaper Collections & Slideshow ==================== */
+
+function slideshowScope() {
+  if (state.settings.splitModes) {
+    const p = profile();
+    p.slideshow = normalizeSlideshow(p.slideshow);
+    return { target: p, scopeKey: `mode:${p.id}`, cfg: p.slideshow };
+  }
+  state.shared.slideshow = normalizeSlideshow(state.shared.slideshow);
+  return { target: state.shared, scopeKey: 'shared', cfg: state.shared.slideshow };
+}
+function slideshowCfg() { return slideshowScope().cfg; }
+
+let selectedCollectionId = DEFAULT_COLLECTION_ID;
+let slideshowTimer = null;
+let slideshowRuntime = null;
+const tabInstanceId = Math.random().toString(36).slice(2, 9);
+
+async function allAvailableWallpaperMap() {
+  const map = new Map();
+  for (const [id, b] of Object.entries(BUILTINS)) {
+    map.set(id, { id, name: b.name, thumb: b.thumb, description: b.description || '', builtin: true, legacy: !!b.legacy });
+  }
+  try {
+    const mine = await listWallpapers();
+    for (const w of mine) {
+      map.set(w.id, { id: w.id, name: w.name, thumb: w.thumb ? URL.createObjectURL(w.thumb) : '', mine: true });
+    }
+  } catch { /* ignore */ }
+  return map;
+}
+
+function revokeMapThumbs(map) {
+  for (const v of map.values()) if (v.mine && v.thumb?.startsWith('blob:')) URL.revokeObjectURL(v.thumb);
+}
+
+/* ---------- Reusable Lumina-native glass select (replaces native browser <select>) ---------- */
+let openGlassMenu = null;
+function closeOpenGlassMenu() {
+  if (!openGlassMenu) return;
+  openGlassMenu.menu.remove();
+  openGlassMenu.btn.setAttribute('aria-expanded', 'false');
+  openGlassMenu.btn.classList.remove('open');
+  openGlassMenu = null;
+}
+document.addEventListener('pointerdown', (e) => {
+  if (openGlassMenu && !openGlassMenu.menu.contains(e.target) && !openGlassMenu.btn.contains(e.target)) {
+    closeOpenGlassMenu();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && openGlassMenu) {
+    e.stopPropagation();
+    const b = openGlassMenu.btn;
+    closeOpenGlassMenu();
+    b.focus();
+  }
+}, true);
+
+function createGlassSelect({ value, options, ariaLabel = '', disabled = false, onChange }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'g-select-wrap';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'g-select-btn';
+  btn.disabled = !!disabled;
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+
+  const cur = options.find((o) => String(o.value) === String(value)) || options[0] || { value: '', label: '—' };
+  const lbl = document.createElement('span');
+  lbl.className = 'g-select-label';
+  lbl.textContent = cur.label;
+  const chev = document.createElement('span');
+  chev.className = 'g-select-chev';
+  chev.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M7 10l5 5 5-5"/></svg>';
+  btn.append(lbl, chev);
+
+  const openMenu = () => {
+    if (disabled) return;
+    if (openGlassMenu?.btn === btn) { closeOpenGlassMenu(); return; }
+    closeOpenGlassMenu();
+    const menu = document.createElement('div');
+    menu.className = 'g-select-menu';
+    menu.setAttribute('role', 'listbox');
+    if (ariaLabel) menu.setAttribute('aria-label', ariaLabel);
+
+    options.forEach((opt) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'g-select-opt';
+      const selected = String(opt.value) === String(value);
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(selected));
+      if (opt.disabled) item.disabled = true;
+      item.innerHTML = '<span class="g-opt-text"></span>' + (selected ? '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : '');
+      item.querySelector('.g-opt-text').textContent = opt.label;
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeOpenGlassMenu();
+        if (!opt.disabled && onChange) onChange(opt.value);
+      });
+      menu.append(item);
+    });
+
+    const host = sdlg.open ? sdlg : document.body;
+    host.append(menu);
+    const r = btn.getBoundingClientRect();
+    const hr = sdlg.open ? sdlg.getBoundingClientRect() : { left: 0, top: 0, width: innerWidth, height: innerHeight };
+    menu.style.minWidth = Math.max(r.width, 148) + 'px';
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    const left = Math.max(8, Math.min(r.left - hr.left, hr.width - mw - 8));
+    const spaceBelow = hr.top + hr.height - r.bottom - 10;
+    const top = spaceBelow < mh && (r.top - hr.top) > mh + 12
+      ? Math.max(8, r.top - hr.top - mh - 6)
+      : Math.min(hr.height - mh - 8, r.bottom - hr.top + 6);
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    btn.setAttribute('aria-expanded', 'true');
+    btn.classList.add('open');
+    openGlassMenu = { btn, menu };
+    menu.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+    if (sdlg.open) sdlg.scrollLeft = 0;
+  };
+
+  btn.addEventListener('click', (e) => { e.stopPropagation(); openMenu(); });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); openMenu(); }
+  });
+
+  wrap.append(btn);
+  return wrap;
+}
+
+let expandedCollectionId = null;
+let colThumbMap = new Map();
+async function renderCollectionsPanel() {
+  const el = $('#wallCollectionsPanel');
+  if (!el) return;
+  closeOpenGlassMenu();
+  revokeMapThumbs(colThumbMap);
+  colThumbMap = await allAvailableWallpaperMap();
+  state.wallCollections = ensureCollections(state.wallCollections);
+  const cols = state.wallCollections;
+  const activeColId = slideshowCfg().collectionId;
+  if (expandedCollectionId && !cols.some((c) => c.id === expandedCollectionId)) expandedCollectionId = null;
+
+  el.innerHTML = '';
+
+  // 1. Current Wallpaper summary card
+  const curId = profile().wallpaper || 'lumina-alpine-night';
+  const curInfo = colThumbMap.get(curId) || BUILTINS['lumina-alpine-night'];
+  const curCard = document.createElement('div');
+  curCard.className = 'wc-section wc-current-card';
+  const curImg = document.createElement('img');
+  if (curInfo?.thumb) curImg.src = curInfo.thumb;
+  curImg.alt = '';
+  const curMeta = document.createElement('div');
+  curMeta.className = 'wc-current-meta';
+  curMeta.innerHTML = '<div class="wc-kicker">Current wallpaper</div><div class="wc-current-name"></div><div class="wc-current-desc"></div>';
+  curMeta.querySelector('.wc-current-name').textContent = curInfo?.name || 'Alpine Night';
+  curMeta.querySelector('.wc-current-desc').textContent = curInfo?.description || 'Active on this mode';
+  curCard.append(curImg, curMeta);
+  el.append(curCard);
+
+  // 2. Your Collections (clean expandable glass cards)
+  const head = document.createElement('div');
+  head.className = 'wc-head';
+  head.innerHTML = '<div class="s-label"><div class="s-title">Your collections</div><div class="s-hint">Click a collection to manage its wallpapers</div></div>';
+  const newBtn = document.createElement('button');
+  newBtn.type = 'button'; newBtn.className = 'btn ghost wc-new-btn'; newBtn.textContent = '+ New';
+  newBtn.addEventListener('click', async () => {
+    const name = (await uiPrompt({ title: 'New collection', message: 'Give this wallpaper collection a name.', placeholder: 'e.g. Evening Focus', confirmLabel: 'Create' }))?.trim();
+    if (!name) return;
+    const { collections, collection } = createCollection(state.wallCollections, { name, items: [curId] });
+    state.wallCollections = collections;
+    expandedCollectionId = collection.id;
+    save();
+    renderCollectionsPanel();
+    renderSlideshowPanel();
+  });
+  head.append(newBtn);
+  el.append(head);
+
+  const cardsWrap = document.createElement('div');
+  cardsWrap.className = 'wc-cards';
+  for (const col of cols) {
+    const isActive = col.id === activeColId;
+    const isExpanded = col.id === expandedCollectionId;
+    const validItems = col.items.filter((id) => colThumbMap.has(id));
+
+    const card = document.createElement('div');
+    card.className = 'wc-card' + (isActive ? ' is-active' : '') + (isExpanded ? ' is-expanded' : '');
+
+    const rowBtn = document.createElement('button');
+    rowBtn.type = 'button';
+    rowBtn.className = 'wc-card-head';
+    rowBtn.setAttribute('aria-expanded', String(isExpanded));
+
+    const thumb = document.createElement('img');
+    thumb.className = 'wc-card-thumb';
+    const firstInfo = validItems.length ? colThumbMap.get(validItems[0]) : null;
+    if (firstInfo?.thumb) thumb.src = firstInfo.thumb;
+    thumb.alt = '';
+
+    const text = document.createElement('div');
+    text.className = 'wc-card-text';
+    const title = document.createElement('div');
+    title.className = 'wc-card-title';
+    title.textContent = col.name;
+    const sub = document.createElement('div');
+    sub.className = 'wc-card-sub';
+    sub.textContent = `${validItems.length} wallpaper${validItems.length === 1 ? '' : 's'}${col.builtin ? ' · Default' : ''}`;
+    text.append(title, sub);
+
+    const right = document.createElement('div');
+    right.className = 'wc-card-right';
+    if (isActive) {
+      const badge = document.createElement('span');
+      badge.className = 'col-active-pill';
+      badge.textContent = 'Active';
+      right.append(badge);
+    }
+    const chev = document.createElement('span');
+    chev.className = 'wc-chev';
+    chev.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6"/></svg>';
+    right.append(chev);
+
+    rowBtn.append(thumb, text, right);
+    rowBtn.addEventListener('click', () => {
+      expandedCollectionId = isExpanded ? null : col.id;
+      renderCollectionsPanel();
+    });
+    card.append(rowBtn);
+
+    // 3. Collection Management (revealed only when expanded)
+    if (isExpanded) {
+      const body = document.createElement('div');
+      body.className = 'wc-card-body';
+
+      const actRow = document.createElement('div');
+      actRow.className = 'wc-actions';
+      if (!isActive) {
+        const useBtn = document.createElement('button');
+        useBtn.type = 'button'; useBtn.className = 'btn ghost'; useBtn.textContent = 'Set active';
+        useBtn.addEventListener('click', () => {
+          slideshowScope().cfg.collectionId = col.id;
+          save();
+          scheduleSlideshowTimer();
+          renderCollectionsPanel();
+          renderSlideshowPanel();
+          settingsUI.refresh();
+        });
+        actRow.append(useBtn);
+      }
+      const renBtn = document.createElement('button');
+      renBtn.type = 'button'; renBtn.className = 'btn ghost'; renBtn.textContent = 'Rename';
+      renBtn.addEventListener('click', async () => {
+        const name = (await uiPrompt({ title: 'Rename collection', message: 'Choose a new name.', value: col.name, confirmLabel: 'Save' }))?.trim();
+        if (!name) return;
+        state.wallCollections = renameCollection(state.wallCollections, col.id, name);
+        save(); renderCollectionsPanel(); renderSlideshowPanel();
+      });
+      actRow.append(renBtn);
+      if (!col.builtin && col.id !== DEFAULT_COLLECTION_ID) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button'; delBtn.className = 'btn ghost danger'; delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', async () => {
+          if (!(await uiConfirm({ title: `Delete “${col.name}”?`, message: 'The wallpapers themselves are kept. If this collection is active, slideshow switches back to Lumina Horizon.', confirmLabel: 'Delete', danger: true }))) return;
+          state.wallCollections = deleteCollection(state.wallCollections, col.id);
+          if (slideshowScope().cfg.collectionId === col.id) slideshowScope().cfg.collectionId = DEFAULT_COLLECTION_ID;
+          expandedCollectionId = null;
+          save(); scheduleSlideshowTimer(); renderCollectionsPanel(); renderSlideshowPanel(); settingsUI.refresh();
+        });
+        actRow.append(delBtn);
+      }
+      body.append(actRow);
+
+      const list = document.createElement('div');
+      list.className = 'wc-items';
+      if (!validItems.length) {
+        const empty = document.createElement('div');
+        empty.className = 's-hint wc-empty';
+        empty.textContent = 'No wallpapers yet. Add one below.';
+        list.append(empty);
+      } else {
+        validItems.forEach((id, idx) => {
+          const info = colThumbMap.get(id);
+          const itemRow = document.createElement('div');
+          itemRow.className = 'wc-item' + (id === curId ? ' is-using' : '');
+          const im = document.createElement('img');
+          if (info.thumb) im.src = info.thumb;
+          im.alt = '';
+          const nm = document.createElement('span');
+          nm.className = 'wc-item-name';
+          nm.textContent = info.name;
+          const ctrls = document.createElement('div');
+          ctrls.className = 'wc-item-ctrls';
+
+          const prevBtn = document.createElement('button');
+          prevBtn.type = 'button'; prevBtn.className = 'wc-icon-btn'; prevBtn.title = 'Use this wallpaper'; prevBtn.textContent = id === curId ? 'Using' : 'Use';
+          prevBtn.disabled = id === curId;
+          prevBtn.addEventListener('click', () => { useWallpaper(id); renderWallGrid(); renderCollectionsPanel(); });
+
+          const upBtn = document.createElement('button');
+          upBtn.type = 'button'; upBtn.className = 'wc-icon-btn'; upBtn.title = 'Move up'; upBtn.textContent = '↑';
+          upBtn.disabled = idx === 0;
+          upBtn.addEventListener('click', () => {
+            state.wallCollections = reorderCollectionItems(state.wallCollections, col.id, idx, idx - 1);
+            save(); renderCollectionsPanel();
+          });
+
+          const dnBtn = document.createElement('button');
+          dnBtn.type = 'button'; dnBtn.className = 'wc-icon-btn'; dnBtn.title = 'Move down'; dnBtn.textContent = '↓';
+          dnBtn.disabled = idx === validItems.length - 1;
+          dnBtn.addEventListener('click', () => {
+            state.wallCollections = reorderCollectionItems(state.wallCollections, col.id, idx, idx + 1);
+            save(); renderCollectionsPanel();
+          });
+
+          const rmBtn = document.createElement('button');
+          rmBtn.type = 'button'; rmBtn.className = 'wc-icon-btn danger'; rmBtn.title = 'Remove from collection'; rmBtn.textContent = '×';
+          rmBtn.addEventListener('click', () => {
+            state.wallCollections = removeWallpaperFromCollection(state.wallCollections, col.id, id);
+            save(); renderCollectionsPanel(); renderSlideshowPanel();
+          });
+
+          ctrls.append(prevBtn, upBtn, dnBtn, rmBtn);
+          itemRow.append(im, nm, ctrls);
+          list.append(itemRow);
+        });
+      }
+      body.append(list);
+
+      const addable = [...colThumbMap.values()].filter((w) => !col.items.includes(w.id));
+      if (addable.length) {
+        const addRow = document.createElement('div');
+        addRow.className = 'wc-add-row';
+        let pickVal = addable[0].id;
+        const gSel = createGlassSelect({
+          value: pickVal,
+          ariaLabel: 'Add wallpaper to collection',
+          options: addable.map((w) => ({ value: w.id, label: `${w.name}${w.legacy ? ' (legacy)' : w.mine ? ' (uploaded)' : ''}` })),
+          onChange: (v) => { pickVal = v; gSel.querySelector('.g-select-label').textContent = addable.find((x) => x.id === v)?.name || v; },
+        });
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button'; addBtn.className = 'btn ghost'; addBtn.textContent = 'Add';
+        addBtn.addEventListener('click', () => {
+          state.wallCollections = addWallpaperToCollection(state.wallCollections, col.id, pickVal);
+          save(); renderCollectionsPanel(); renderSlideshowPanel();
+        });
+        addRow.append(gSel, addBtn);
+        body.append(addRow);
+      }
+
+      card.append(body);
+    }
+    cardsWrap.append(card);
+  }
+  el.append(cardsWrap);
+}
+
+function renderSlideshowPanel() {
+  const el = $('#wallSlideshowPanel');
+  if (!el) return;
+  const { cfg } = slideshowScope();
+  const cols = ensureCollections(state.wallCollections);
+  const col = getCollection(cols, cfg.collectionId);
+  el.innerHTML = '';
+
+  const head = document.createElement('div');
+  head.className = 'ss-head';
+  head.innerHTML = `<div class="s-label"><div class="s-title">Slideshow</div><div class="s-hint">Rotate wallpapers from <strong>${col?.name || 'Lumina Horizon'}</strong>${modesOn() && state.settings.splitModes ? ` (${profile().name} mode)` : ''}</div></div>`;
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button'; nextBtn.className = 'btn ghost'; nextBtn.textContent = 'Next wallpaper';
+  nextBtn.addEventListener('click', () => advanceSlideshow('manual'));
+  head.append(nextBtn);
+  el.append(head);
+
+  const row = document.createElement('div');
+  row.className = 'ss-controls';
+
+  // Active Collection selector (themed)
+  const colWrap = document.createElement('div');
+  colWrap.className = 'ss-field';
+  colWrap.innerHTML = '<span>Collection</span>';
+  colWrap.append(createGlassSelect({
+    value: cfg.collectionId,
+    ariaLabel: 'Active slideshow collection',
+    options: cols.map((c) => ({ value: c.id, label: c.name })),
+    onChange: (v) => {
+      slideshowScope().cfg.collectionId = v;
+      save();
+      scheduleSlideshowTimer();
+      renderCollectionsPanel();
+      renderSlideshowPanel();
+      settingsUI.refresh();
+    },
+  }));
+  row.append(colWrap);
+
+  // Rotation mode selector (themed)
+  const modeWrap = document.createElement('div');
+  modeWrap.className = 'ss-field';
+  modeWrap.innerHTML = '<span>Rotation</span>';
+  modeWrap.append(createGlassSelect({
+    value: cfg.mode,
+    ariaLabel: 'Slideshow rotation mode',
+    options: [
+      { value: 'manual', label: 'Manual' },
+      { value: 'timed', label: 'Timed slideshow' },
+      { value: 'newtab', label: 'On each new tab' },
+    ],
+    onChange: (v) => {
+      slideshowScope().cfg.mode = v;
+      slideshowScope().cfg.paused = false;
+      save();
+      scheduleSlideshowTimer();
+      renderSlideshowPanel();
+      settingsUI.refresh();
+    },
+  }));
+  row.append(modeWrap);
+
+  // Order selector (themed)
+  const ordWrap = document.createElement('div');
+  ordWrap.className = 'ss-field';
+  ordWrap.innerHTML = '<span>Order</span>';
+  ordWrap.append(createGlassSelect({
+    value: cfg.order,
+    ariaLabel: 'Slideshow order',
+    options: [
+      { value: 'sequential', label: 'Sequential' },
+      { value: 'random', label: 'Random' },
+    ],
+    onChange: (v) => {
+      slideshowScope().cfg.order = v;
+      save();
+      renderSlideshowPanel();
+    },
+  }));
+  row.append(ordWrap);
+
+  // Interval selector (timed mode, themed)
+  if (cfg.mode === 'timed') {
+    const intWrap = document.createElement('div');
+    intWrap.className = 'ss-field';
+    intWrap.innerHTML = '<span>Interval</span>';
+    const isCustom = !DEFAULT_SLIDESHOW_INTERVALS.includes(cfg.intervalMinutes);
+    const intOpts = [
+      ...DEFAULT_SLIDESHOW_INTERVALS.map((m) => ({ value: String(m), label: formatIntervalLabel(m) })),
+      ...(isCustom ? [{ value: String(cfg.intervalMinutes), label: `Custom (${formatIntervalLabel(cfg.intervalMinutes)})` }] : []),
+      { value: 'custom', label: 'Custom…' },
+    ];
+    intWrap.append(createGlassSelect({
+      value: String(cfg.intervalMinutes),
+      ariaLabel: 'Slideshow interval',
+      options: intOpts,
+      onChange: async (v) => {
+        if (v === 'custom') {
+          const raw = await uiPrompt({ title: 'Custom interval', message: 'Minutes between wallpaper changes (1–1440).', value: String(cfg.intervalMinutes), confirmLabel: 'Set' });
+          const mins = Math.max(1, Math.min(1440, Math.round(Number(raw) || 15)));
+          slideshowScope().cfg.intervalMinutes = mins;
+        } else {
+          slideshowScope().cfg.intervalMinutes = Number(v) || 15;
+        }
+        save();
+        scheduleSlideshowTimer({ resetDue: true });
+        renderSlideshowPanel();
+        settingsUI.refresh();
+      },
+    }));
+    row.append(intWrap);
+  }
+  el.append(row);
+
+  if (cfg.mode !== 'manual') {
+    const foot = document.createElement('div');
+    foot.className = 'ss-foot';
+    const noRep = document.createElement('label');
+    noRep.className = 'ss-check';
+    const cb = Object.assign(document.createElement('input'), { type: 'checkbox', checked: cfg.avoidRepeat !== false });
+    cb.addEventListener('change', () => { slideshowScope().cfg.avoidRepeat = cb.checked; save(); });
+    noRep.append(cb, document.createTextNode('Avoid repeating last wallpaper'));
+
+    const pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button'; pauseBtn.className = 'btn ghost';
+    pauseBtn.textContent = cfg.paused ? 'Resume' : 'Pause';
+    pauseBtn.addEventListener('click', () => {
+      slideshowScope().cfg.paused = !cfg.paused;
+      save();
+      scheduleSlideshowTimer();
+      renderSlideshowPanel();
+      settingsUI.refresh();
+    });
+
+    const status = document.createElement('span');
+    status.className = 's-hint ss-status';
+    if (cfg.paused) status.textContent = 'Paused';
+    else if (cfg.mode === 'timed' && slideshowRuntime?.nextChangeAt) {
+      const rem = Math.max(1, Math.ceil((slideshowRuntime.nextChangeAt - Date.now()) / 60000));
+      status.textContent = `Next change in ~${rem} min`;
+    } else if (cfg.mode === 'newtab') {
+      status.textContent = 'Changes on next new tab';
+    }
+    const metaRow = document.createElement('div');
+    metaRow.className = 'ss-meta-row';
+    metaRow.append(status, pauseBtn);
+    foot.append(noRep, metaRow);
+    el.append(foot);
+  }
+}
+
+async function advanceSlideshow(reason = 'manual', { preBoot = false } = {}) {
+  const { scopeKey, cfg } = slideshowScope();
+  const col = getCollection(state.wallCollections, cfg.collectionId);
+  const avail = await allAvailableWallpaperMap();
+  const items = resolveCollectionItems(col, new Set(avail.keys()));
+  revokeMapThumbs(avail);
+  if (!items.length) return false;
+  const curId = profile().wallpaper || 'lumina-alpine-night';
+  const res = await coordinateSlideshowAdvance({
+    scopeKey,
+    items,
+    slideshow: cfg,
+    currentId: curId,
+    reason,
+    store,
+    tabId: tabInstanceId,
+  });
+  if (res?.state) slideshowRuntime = res.state;
+  const changed = !!(res?.changed && res.id && res.id !== curId);
+  if (changed) {
+    if (preBoot) {
+      // Apply directly to state BEFORE the first wallpaper/clock render (zero flash, zero jump).
+      profile().wallpaper = res.id;
+      loadClock(state);
+    } else {
+      useWallpaper(res.id);
+      if (sdlg.open) { renderWallGrid(); renderCollectionsPanel(); renderSlideshowPanel(); }
+    }
+  }
+  if (!preBoot) scheduleSlideshowTimer();
+  return changed;
+}
+
+async function scheduleSlideshowTimer({ resetDue = false } = {}) {
+  clearTimeout(slideshowTimer);
+  slideshowTimer = null;
+  if (document.hidden) return;
+  const { scopeKey, cfg } = slideshowScope();
+  if (cfg.mode !== 'timed' || cfg.paused) return;
+  const key = slideshowStateKey(scopeKey);
+  const got = await store.get(key).catch(() => ({}));
+  let rt = got?.[key] || null;
+  const now = Date.now();
+  if (resetDue || !rt?.nextChangeAt) {
+    rt = { ...(rt || {}), activeId: profile().wallpaper || 'lumina-alpine-night', nextChangeAt: now + cfg.intervalMinutes * 60_000, revision: (Number(rt?.revision) || 0) + 1 };
+    await store.set({ [key]: rt }).catch(() => {});
+  }
+  slideshowRuntime = rt;
+  const delay = Math.max(1000, Math.min(24 * 3600_000, rt.nextChangeAt - now));
+  slideshowTimer = setTimeout(() => { advanceSlideshow('timed'); }, delay);
+}
+
+async function runSlideshowOnOpen({ preBoot = false } = {}) {
+  const { scopeKey, cfg } = slideshowScope();
+  if (cfg.paused) return false;
+  if (cfg.mode === 'newtab') {
+    return advanceSlideshow('newtab', { preBoot });
+  } else if (cfg.mode === 'timed') {
+    const key = slideshowStateKey(scopeKey);
+    const got = await store.get(key).catch(() => ({}));
+    const rt = got?.[key] || null;
+    slideshowRuntime = rt;
+    if (rt?.nextChangeAt && Date.now() >= rt.nextChangeAt) await advanceSlideshow('timed');
+    else scheduleSlideshowTimer();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { clearTimeout(slideshowTimer); slideshowTimer = null; }
+  else scheduleSlideshowTimer();
+});
 
 /* "Add your own": from your device, or from a public link. Either way you then frame the picture. */
 function openWallSource(anchor) {
@@ -4010,7 +4788,10 @@ async function boot() {
   const firstNotes = !got.state?.notesAdded; // Notes was just added to the bar: keep that
   const missingShared = !got.state?.shared;
   state = normalize(got.state?.profiles ? got.state : freshState());
-  if (state !== got.state || firstNotes || missingShared) await store.set({ state });
+  // Resolve "On each new tab" / overdue timed slideshow BEFORE the first wallpaper or clock render
+  // so the new tab opens directly on the target wallpaper with zero flash or clock jump.
+  const preBootChanged = await runSlideshowOnOpen({ preBoot: true }).catch(() => false);
+  if (state !== got.state || firstNotes || missingShared || preBootChanged) await store.set({ state });
   // Load every mode's and shared setup's icons before widgets draw, so app folders show real icons, not letters.
   await loadIcons([...(state.shared?.apps || []), ...state.profiles.flatMap((p) => p.apps || [])]);
   document.body.dataset.mode = state.activeProfile;
@@ -4021,6 +4802,7 @@ async function boot() {
   applyWidgetsShown();
   applyToolbarVisibility();
   applyHeaderVisibility();
+  applyDockControlsVisibility();
   applySearchOn(); searchUI.refresh();
   tick();
   renderProfiles();
@@ -4044,6 +4826,19 @@ async function boot() {
   // Keep several open tabs in sync, and pick up Prime Video progress live.
   store.onChange(async (changes) => {
     if (Object.keys(changes).some((k) => k.startsWith('watch:') && k !== 'watch:netflix-art')) renderContinue();
+    const { scopeKey } = slideshowScope();
+    const ssKey = slideshowStateKey(scopeKey);
+    if (changes[ssKey]) {
+      const nextRt = changes[ssKey].newValue || (await store.get(ssKey).catch(() => ({})))[ssKey];
+      if (nextRt?.activeId) {
+        slideshowRuntime = nextRt;
+        if (nextRt.activeId !== (profile().wallpaper || 'lumina-alpine-night') && !document.hidden) {
+          useWallpaper(nextRt.activeId);
+          if (sdlg.open) { renderWallGrid(); renderSlideshowPanel(); }
+        }
+        scheduleSlideshowTimer();
+      }
+    }
     if (!changes.state || selfWrite) return;
     const fresh = (await store.get('state')).state;
     if (!fresh) return;
@@ -4060,6 +4855,7 @@ async function boot() {
     applyWidgetsShown();
     applyToolbarVisibility();
     applyHeaderVisibility();
+    applyDockControlsVisibility();
     applySearchOn();
     searchUI.refresh();
     renderProfiles();
