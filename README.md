@@ -52,16 +52,16 @@
 <table>
   <tr>
     <td width="33%" align="center">
-      <img src="assets/screenshots/lumina-v11-cloudline-alps.jpg" alt="Cloudline Alps with auto-dark depth-layered clock"><br>
+      <img src="assets/screenshots/lumina-v11-cloudline-alps.jpg" alt="Cloudline Alps with auto-dark depth-layered clock and dock"><br>
       <sub><b>Cloudline Alps</b><br>Golden clouds with automatic dark clock contrast.</sub>
     </td>
     <td width="33%" align="center">
-      <img src="assets/screenshots/lumina-v11-collections.jpg" alt="Settings Wallpaper panel with Lumina Horizon collections and slideshow"><br>
-      <sub><b>Collections &amp; Slideshow</b><br>Create collections, reorder scenes, and rotate automatically.</sub>
+      <img src="assets/screenshots/lumina-v11-collections.jpg" alt="Settings Wallpaper panel showing Desert Solstice, Lumina Horizon collection, and 2x2 Slideshow grid"><br>
+      <sub><b>Collections &amp; Slideshow</b><br>Expandable collections and timed rotation controls.</sub>
     </td>
     <td width="33%" align="center">
-      <img src="assets/screenshots/lumina-v11-dock-hidden.jpg" alt="Dock with Settings and Add controls hidden with zero layout shift"><br>
-      <sub><b>Minimal dock controls</b><br>Optional right-edge hover reveal with zero icon shift.</sub>
+      <img src="assets/screenshots/lumina-v11-dock-hidden.jpg" alt="Settings Toolbar showing Dock controls visibility set to Hide until needed with contracted dock"><br>
+      <sub><b>Dock customization</b><br>Hide until needed contracts the dock around your apps.</sub>
     </td>
   </tr>
 </table>
