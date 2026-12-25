@@ -1165,6 +1165,7 @@ function updateArrows() {
   dock.classList.toggle('overflow-r', track.scrollLeft < max - 4);
 }
 track.addEventListener('scroll', updateArrows, { passive: true });
+if (typeof ResizeObserver === 'function') new ResizeObserver(updateArrows).observe(track);
 window.addEventListener('resize', () => { updateArrows(); hideTip(); });
 const page = () => Math.max(track.clientWidth * 0.8, 120);
 $('#arrowL').addEventListener('click', () => track.scrollBy({ left: -page() }));

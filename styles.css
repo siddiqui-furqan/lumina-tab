@@ -304,6 +304,12 @@ body.night .dock { opacity: .35; }
 body.night .dock.open { opacity: 1; }
 body.night .dock:hover, body.night .dock:focus-within { opacity: 1; }
 
+.track-wrap {
+  position: relative;
+  display: flex; align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+}
 .track {
   display: flex; gap: var(--gap);
   overflow-x: auto; overflow-y: visible;
@@ -330,7 +336,7 @@ body.night .dock:hover, body.night .dock:focus-within { opacity: 1; }
   transition: opacity .25s, transform .2s;
 }
 .dock-arrow.left { left: 4px; }
-.dock-arrow.right { right: calc(var(--tile) * 2 + var(--gap) * 3 + 6px); }
+.dock-arrow.right { right: 4px; }
 .dock.style-drawer .dock-arrow { display: none; }
 .dock.overflow-l .dock-arrow.left, .dock.overflow-r .dock-arrow.right { opacity: 1; pointer-events: auto; }
 .dock-arrow:hover { transform: scale(1.1); }
