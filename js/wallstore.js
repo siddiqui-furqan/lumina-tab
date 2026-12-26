@@ -8,29 +8,75 @@ const DB_VERSION = 1;
 const STORE = 'wallpapers';
 
 let dbPromise = null;
+function resetDb() {
+  dbPromise = null;
+}
 function db() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      let req;
+      try {
+        req = indexedDB.open(DB_NAME, DB_VERSION);
+      } catch (err) {
+        resetDb();
+        reject(err);
+        return;
+      }
       req.onupgradeneeded = () => {
         const d = req.result;
         if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'id' });
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const d = req.result;
+        // Reset cached handle if Chrome closes or upgrades the DB after suspension/restart.
+        d.onclose = resetDb;
+        d.onversionchange = () => { try { d.close(); } catch { /* ignore */ } resetDb(); };
+        resolve(d);
+      };
+      req.onerror = () => { resetDb(); reject(req.error); };
+      req.onblocked = () => { resetDb(); };
     });
   }
   return dbPromise;
 }
 
-function tx(mode, fn) {
+function txOnce(mode, fn) {
   return db().then((d) => new Promise((resolve, reject) => {
-    const t = d.transaction(STORE, mode);
+    let t;
+    try {
+      t = d.transaction(STORE, mode);
+    } catch (err) {
+      resetDb();
+      reject(err);
+      return;
+    }
     const s = t.objectStore(STORE);
-    const out = fn(s);
+    let out;
+    try {
+      out = fn(s);
+    } catch (err) {
+      try { t.abort(); } catch { /* ignore */ }
+      reject(err);
+      return;
+    }
     t.oncomplete = () => resolve(out?.result ?? out);
     t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error || new Error('IndexedDB transaction aborted'));
   }));
+}
+
+async function tx(mode, fn) {
+  try {
+    return await txOnce(mode, fn);
+  } catch (err) {
+    // Retry once if the cached connection closed unexpectedly (e.g. after browser suspend).
+    const msg = String(err?.name || '') + ' ' + String(err?.message || '');
+    if (/InvalidStateError|closing|closed/i.test(msg)) {
+      resetDb();
+      return txOnce(mode, fn);
+    }
+    throw err;
+  }
 }
 
 /** { id, name, createdAt, bg: Blob, fg: Blob|null, thumb: Blob, clockTop: number(vh) } */

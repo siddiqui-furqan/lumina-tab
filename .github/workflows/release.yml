@@ -39,7 +39,7 @@ jobs:
             fi
           fi
           for f in js/*.js; do
-            node --check "$f"
+            node --input-type=module --check < "$f"
           done
 
       - name: Build extension package
@@ -56,7 +56,7 @@ jobs:
           VERSION=$(node -p "require('./manifest.json').version")
           ZIP_PATH="dist/Lumina-Tab-v${VERSION}.zip"
           unzip -t "$ZIP_PATH"
-          for req in manifest.json newtab.html styles.css engine.html engine.css LICENSE js/app.js js/background.js js/backup.js js/icons.js js/picker-utils.js js/presets.js js/updates.js js/wallpaper-collections.js js/widgets.js assets/icon128.png assets/lumina-cerro.jpg assets/lumina-solstice.jpg assets/lumina-lofoten.jpg assets/lumina-alpine-night.jpg assets/lumina-alps.jpg; do
+          for req in manifest.json newtab.html styles.css engine.html engine.css LICENSE js/app.js js/background.js js/backup.js js/icons.js js/live-wallpaper.js js/picker-utils.js js/presets.js js/updates.js js/wallpaper-collections.js js/widgets.js assets/icon128.png assets/lumina-cerro.jpg assets/lumina-solstice.jpg assets/lumina-lofoten.jpg assets/lumina-alpine-night.jpg assets/lumina-alps.jpg assets/lumina-tatra.jpg assets/lumina-kawah-ijen.jpg assets/lumina-stac-arch.jpg assets/wallpapers/work/work-hermes-ginza.jpg assets/wallpapers/gaming/gaming-crown-shadow.mp4; do
             unzip -l "$ZIP_PATH" | awk '{print $NF}' | grep -qx "$req" || { echo "::error::Missing $req in release archive"; exit 1; }
           done
 

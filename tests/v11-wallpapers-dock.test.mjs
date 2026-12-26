@@ -85,13 +85,14 @@ test('collection create, rename, add, remove, reorder, and delete lifecycle', ()
   cols = removeWallpaperFromAllCollections(cols, 'custom_1', 7000);
   assert.deepEqual(cols.find((c) => c.id === cid).items, ['lumina-alpine-night']);
 
-  // Default collection cannot be deleted
-  assert.throws(() => deleteCollection(cols, DEFAULT_COLLECTION_ID));
-
   // Custom collection deletes cleanly
   cols = deleteCollection(cols, cid, 8000);
   assert.equal(cols.length, 1);
   assert.equal(cols[0].id, DEFAULT_COLLECTION_ID);
+
+  // Default collection is also deletable cleanly (v1.2+)
+  cols = deleteCollection(cols, DEFAULT_COLLECTION_ID, 9000);
+  assert.equal(cols.length, 0);
 });
 
 test('slideshow normalization clamps intervals and formats labels', () => {

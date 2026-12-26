@@ -8,8 +8,10 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <!-- Wallpaper, clock, then the mountain cut-out on top so the clock sits behind the peaks -->
+  <!-- Wallpaper (static image, video, or sandboxed HTML), clock, then optional foreground cut-out -->
   <img class="wall" id="wallBg" alt="" draggable="false">
+  <video class="wall wall-video none" id="wallVideo" muted loop playsinline autoplay disablepictureinpicture tabindex="-1" aria-hidden="true"></video>
+  <iframe class="wall wall-html none" id="wallHtml" sandbox="allow-scripts" referrerpolicy="no-referrer" tabindex="-1" aria-hidden="true" title="Live wallpaper"></iframe>
   <div class="sky-shade"></div>
 
   <section class="time clock-hold" aria-live="off"><!-- held until placed: see showClockFirst in app.js -->
@@ -138,14 +140,17 @@
   <!-- Settings -->
   <dialog class="settings" id="settingsDialog" aria-label="Settings">
     <div class="sp-head">
-      <h2>Settings <span class="sp-mode" id="spMode" hidden></span></h2>
-      <label class="adv-mini" title="Show advanced settings">
-        <span>Advanced</span>
-        <input type="checkbox" class="toggle" id="showAdvanced">
-      </label>
-      <button type="button" class="sp-close" id="settingsClose" aria-label="Close settings">
-        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
+      <div class="sp-head-main">
+        <h2>Settings</h2>
+        <span class="sp-mode" id="spMode" hidden></span>
+        <label class="adv-mini" title="Show only essential settings to reduce clutter">
+          <span>Minimal</span>
+          <input type="checkbox" class="toggle" id="minimalMode">
+        </label>
+        <button type="button" class="sp-close" id="settingsClose" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
     </div>
     <div class="sp-body" id="settingsBody"></div>
   </dialog>

@@ -9,7 +9,7 @@
 <p><strong>A new tab that feels like a quiet place, not another to-do list.</strong></p>
 
 <p>
-  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.1.0"><img src="https://img.shields.io/github/v/release/siddiqui-furqan/lumina-tab?label=release&color=6366f1" alt="Lumina Tab v1.1.0"></a>
+  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.2.0"><img src="https://img.shields.io/github/v/release/siddiqui-furqan/lumina-tab?label=release&color=6366f1" alt="Lumina Tab v1.2.0"></a>
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
   <img src="https://img.shields.io/badge/architecture-local--first-10b981" alt="Local-first">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT License"></a>
@@ -17,7 +17,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/download/v1.1.0/Lumina-Tab-v1.1.0.zip"><img src="https://img.shields.io/badge/Download%20v1.1.0-Lumina--Tab--v1.1.0.zip-6366f1?style=for-the-badge&logo=googlechrome&logoColor=white" height="42" alt="Download Lumina Tab v1.1.0"></a>
+  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/latest/download/Lumina-Tab-v1.2.0.zip"><img src="https://img.shields.io/badge/Download%20v1.2.0-Lumina--Tab--v1.2.0.zip-6366f1?style=for-the-badge&logo=googlechrome&logoColor=white" height="42" alt="Download Lumina Tab v1.2.0"></a>
 </p>
 
 <p>
@@ -41,27 +41,75 @@
 
 ## Showcase
 
+Lumina Tab replaces Chrome’s default new tab with a calm, local-first workspace combining layered photography, live looping video wallpapers, switchable modes, floating widgets, and a customizable dock — all with zero build step and zero telemetry.
+
 <div align="center">
-  <img src="assets/screenshots/lumina-v11-alpine-night.jpg" width="880" alt="Lumina Tab Chill mode showing Alpine Night with the depth-layered clock behind twin peaks, search bar, and app dock">
+  <img src="assets/screenshots/lumina-v12-regular.jpg" width="900" alt="Lumina Tab Regular mode showing Alpine Night with Depth Clock behind twin peaks, mode switcher, search bar, and glass app dock">
   <br>
-  <sub><b>Lumina Horizon — Alpine Night (Chill mode):</b> depth-layered clock tucked behind twin alpine silhouettes, frosted search bar, and glass app dock.</sub>
+  <sub><b>Regular Mode — Personalized New Tab:</b> switch between <b>Regular</b>, <b>Work</b>, and <b>Gaming</b> (up to 5 user-manageable modes) with a Depth Clock tucked behind the terrain, frosted search bar, and glass app dock.</sub>
 </div>
 
 <br>
 
+### Productivity &amp; Workspace
+
+Turn any mode into a focused workspace with <b>15 built-in widgets</b>, resolution-aware presets (<em>Minimal, Focus, Productivity, Dashboard, Personal</em>), a compact top-bar clock, and a live app/widget picker. Enable <b>Separate setups</b> to isolate docks, widgets, and preferences per mode.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/lumina-v12-workspace.jpg" alt="Work mode with Productivity widget preset (To-do, Calendar, Bookmark folders, Notes) and small top-bar clock over 4K Glass Lantern Ginza wallpaper"><br>
+      <sub><b>Work Mode &amp; Widget Presets</b><br>To-do, Calendar, Bookmark folders &amp; Notes with the compact top-bar clock over 4K architecture.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/lumina-picker-apps.jpg" alt="Add sheet showing Popular apps, live search, and custom link/icon controls"><br>
+      <sub><b>Dynamic Dock &amp; Live Picker</b><br>Add shortcuts, drop tabs/URLs, search popular apps &amp; widgets, or cycle search engines with the scroll wheel.</sub>
+    </td>
+  </tr>
+</table>
+
+<br>
+
+### Wallpaper Library, Collections &amp; Live Video
+
+Organize <b>38 built-in wallpapers</b> across three editable, deletable collections — <b>Regular</b> (8 nature scenes), <b>Work</b> (10 verified 4K architectural &amp; studio photos), and <b>Gaming</b> (16 silent H.264 MP4 loops, including 9 converted QHD <code>2560×1440</code> WebGL loops) — plus 4 classic scenes preserved without legacy labels. Selecting an individual wallpaper stops slideshow; single-item collections display statically; empty collections show clean fallback UI.
+
 <table>
   <tr>
     <td width="33%" align="center">
-      <img src="assets/screenshots/lumina-v11-cloudline-alps.jpg" alt="Cloudline Alps with auto-dark depth-layered clock and dock"><br>
-      <sub><b>Cloudline Alps</b><br>Golden clouds with automatic dark clock contrast.</sub>
+      <img src="assets/screenshots/lumina-v12-library.jpg" alt="Wallpaper Library showing 38 wallpapers, search bar with Add button, and Regular, Work, and Gaming collections"><br>
+      <sub><b>38-Wallpaper Library</b><br>3-column searchable grid, collage collection previews, and slideshow controls.</sub>
     </td>
     <td width="33%" align="center">
-      <img src="assets/screenshots/lumina-v11-collections.jpg" alt="Settings Wallpaper panel showing Desert Solstice, Lumina Horizon collection, and 2x2 Slideshow grid"><br>
-      <sub><b>Collections &amp; Slideshow</b><br>Expandable collections and timed rotation controls.</sub>
+      <img src="assets/screenshots/lumina-v12-gaming-showcase.jpg" alt="Gaming mode playing Cursed Halo 2560x1440 live video loop"><br>
+      <sub><b>Gaming — Cursed Halo (QHD)</b><br><code>2560×1440</code> 30fps seamless loop converted from WebGL.</sub>
     </td>
     <td width="33%" align="center">
-      <img src="assets/screenshots/lumina-v11-dock-hidden.jpg" alt="Settings Toolbar showing Dock controls visibility set to Hide until needed with contracted dock"><br>
-      <sub><b>Dock customization</b><br>Hide until needed contracts the dock around your apps.</sub>
+      <img src="assets/screenshots/lumina-v12-katana-ink.jpg" alt="Gaming mode playing Katana Ink 2560x1440 live video loop"><br>
+      <sub><b>Gaming — Katana Ink (QHD)</b><br>Clean artwork with zero overlapping source UI chrome.</sub>
+    </td>
+  </tr>
+</table>
+
+<br>
+
+### Customization, Minimal Settings &amp; Control
+
+Tailor the clock, dock, header, and panel density without clutter. Choose between <b>Depth Clock</b> (behind mountain cut-outs) and <b>Normal Clock</b>, toggle <b>Minimal</b> to hide slideshow and advanced controls without losing saved settings, import custom images/videos/animated images/sandboxed HTML wallpapers, and back up your entire setup as a portable <b>ZIP v2</b> archive.
+
+<table>
+  <tr>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/lumina-v12-settings-backup.jpg" alt="Settings Clock section showing Depth Clock vs Normal Clock, sliders, and wallpaper-derived color swatches"><br>
+      <sub><b>Clock &amp; Visual Control</b><br>Depth vs Normal layering, variable weight, fade, and wallpaper-derived palettes.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/lumina-v12-minimal.jpg" alt="Settings with Minimal enabled hiding slideshow and advanced rows"><br>
+      <sub><b>Minimal Settings</b><br>Concise <code>Mode: Regular</code> header; hides slideshow &amp; advanced options safely.</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="assets/screenshots/lumina-v12-add-popover.jpg" alt="Compact Add your own wallpaper popover with Upload from device and Use image URL"><br>
+      <sub><b>Unified Live Upload</b><br>Upload JPG/PNG/WebP/AVIF, GIF/WebP, MP4/WebM, or offline sandboxed HTML.</sub>
     </td>
   </tr>
 </table>
@@ -272,16 +320,28 @@ node --test tests/*.test.mjs
 
 ---
 
-## What’s New in v1.1.0
+## What’s New in v1.2.0
 
-- **Lumina Horizon** default collection — five original 2560×1440 layered landscapes (*Cerro Torre*, *Desert Solstice*, *Lofoten Fjord*, *Alpine Night*, and *Cloudline Alps*).
-- **Wallpaper Collections** — create, rename, delete, reorder, and activate independent collections without duplicating uploaded blobs.
-- **Automatic Slideshow** — Manual, Timed (`5 min–24h`), and *On each new tab* rotation with multi-tab Web Locks coordination and pre-boot resolution.
-- **Dock controls visibility** — optional right-edge hover reveal under **Settings → Toolbar** with smooth glass contraction and unclipped popups.
-- **Search-engine wheel cycling** — scroll directly over the search-engine selector to cycle through providers.
-- **Widget removal reliability** — safe ID-based removal and move-to-mode guards, *Remove widget* in the widget Settings popup, and save flushing on hide/unload.
+- **Three default modes &amp; collections** — *Regular*, *Work*, and *Gaming* install out of the box (all renameable and deletable like normal modes), paired with **Regular Collection** (8 nature scenes), **Work Collection** (10 verified 4K architectural &amp; workspace photos with attributions in `assets/wallpapers/work/ATTRIBUTIONS.md`), and **Gaming Collection** (**16 live MP4 loops**: 7 optimized 1080p 30fps loops + 9 converted QHD `2560×1440` 30fps seamless WebGL loops, `339.0 MB → 41.0 MB`, **88% reduction**).
+- **Live wallpapers &amp; unified upload** — play silent looping MP4/WebM videos, animated WebP/GIF images, and strictly sandboxed offline HTML wallpapers (`sandbox="allow-scripts"`, no `allow-same-origin`, strict CSP). Only the active video runs; playback pauses when hidden and unloads cleanly on switch.
+- **Reliability &amp; IndexedDB hardening** — `wallstore.js` resets stale closed DB handles and retries once; `applyWallpaper()` validates loaded media, protects active/ghost object URLs from premature revocation, and falls back cleanly on errors.
+- **Minimal settings (renamed &amp; reversed)** — defaults to **OFF** (all settings visible); turning **Minimal** ON hides slideshow, 3D Wallpaper Engine, and advanced rows without resetting saved values. Existing installations migrate safely from the old *Advanced* setting.
+- **Depth Clock vs Normal Clock** — choose per-wallpaper layering in **Settings → Clock** with automatic graceful fallback and dynamic hint when a wallpaper has no depth cut-out.
+- **Unambiguous wallpaper &amp; collection selection** — picking an individual wallpaper stops slideshow immediately; single-item collections act as static backgrounds; empty collections show a clean empty state without blanking the screen.
+- **Redesigned Wallpaper Library &amp; Settings header** — compact 3-column searchable grid with always-visible `+ Add` button, compact upload popover, collage collection previews, single-row `Settings · Mode: … · Minimal · ×` header, and removed duplicate counts.
+- **Responsive dock &amp; header visibility** — fixed mode-switch persistence, unified `250ms` hover reveal and `1000ms` inactivity auto-collapse (`dockCtrl`), and instant startup restoration with no opposite-state flash.
+- **About section cleanup** — displays only the latest published GitHub release ZIP link instead of historical release lists.
+- **ZIP v2 backup coverage** — full round-trip support for custom video, animated, and HTML wallpapers plus live metadata and attribution fields, keeping compatibility with v1.1.0 archives.
 
-See the full details in [RELEASE_NOTES_v1.1.0.md](RELEASE_NOTES_v1.1.0.md).
+See the full details in [RELEASE_NOTES_v1.2.0.md](RELEASE_NOTES_v1.2.0.md).
+
+---
+
+## Known Limitations
+
+- One proprietary Wallpaper Engine archive (`jzyvi4Hxna-samurai-time-and-media-widget-live-wallpaper`, `100.32 MB` `scene.pkg` with no `index.html`; `1280×720` preview only) cannot be converted authentically without Wallpaper Engine and is excluded (documented in `assets/wallpapers/gaming/INVENTORY.json`).
+- Interactive mouse-parallax and click-burst effects from the 9 original WebGL HTML packages are converted into seamless looping `2560×1440` MP4 videos. Self-contained offline HTML wallpapers can still be imported manually via **+ Add → Upload from device** inside a strict CSP sandbox (`sandbox="allow-scripts"`, no `allow-same-origin`).
+- Depth Clock layering applies to scenes that include a foreground cut-out (`-fg.webp`); Work architectural photos, plain images, and live video wallpapers gracefully display the clock in front of the scene with an accurate hint.
 
 ---
 
@@ -301,6 +361,6 @@ Lumina Tab is built upon **BetterTab** by [Rahul](https://github.com/rahul-codes
 
 <br>
 
-<sub>Released under the <a href="LICENSE">MIT License</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.1.0">Download v1.1.0</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/issues">Report an issue</a></sub>
+<sub>Released under the <a href="LICENSE">MIT License</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.2.0">Download v1.2.0</a> · <a href="https://github.com/siddiqui-furqan/lumina-tab/issues">Report an issue</a></sub>
 
 </div>

@@ -3,12 +3,58 @@
 // Chrome MV3 extension pages and Node unit tests.
 
 export const DEFAULT_COLLECTION_ID = 'col_lumina_horizon';
+export const REGULAR_COLLECTION_ID = 'col_regular';
+export const WORK_COLLECTION_ID = 'col_work';
+export const GAMING_COLLECTION_ID = 'col_gaming';
+
 export const DEFAULT_WALLPAPER_IDS = [
   'lumina-cerro',
   'lumina-solstice',
   'lumina-lofoten',
   'lumina-alpine-night',
   'lumina-alps',
+];
+
+export const REGULAR_WALLPAPER_IDS = [
+  'lumina-cerro',
+  'lumina-solstice',
+  'lumina-lofoten',
+  'lumina-alpine-night',
+  'lumina-alps',
+  'lumina-tatra',
+  'lumina-kawah-ijen',
+  'lumina-stac-arch',
+];
+
+export const WORK_WALLPAPER_IDS = [
+  'work-desk-minimal',
+  'work-munich-office',
+  'work-rio-concrete',
+  'work-arabella-facade',
+  'work-hermes-ginza',
+  'work-leipzig-concrete',
+  'work-vasconcelos',
+  'work-study-room',
+  'work-amantaka-lib',
+  'work-copenhagen-arch',
+];
+export const GAMING_WALLPAPER_IDS = [
+  'gaming-crown-shadow',
+  'gaming-white-silk-samurai',
+  'gaming-heart-eye',
+  'gaming-starry-firefly',
+  'gaming-samurai-flowers',
+  'gaming-phantom-blade',
+  'gaming-minecraft-summer',
+  'gaming-gamma-rage',
+  'gaming-crimson-stare',
+  'gaming-king-curses',
+  'gaming-cursed-halo',
+  'gaming-crimson-sorcerer',
+  'gaming-katana-ink',
+  'gaming-denim-katana',
+  'gaming-web-of-light',
+  'gaming-bushido-red-sun',
 ];
 
 export const DEFAULT_SLIDESHOW_INTERVALS = [5, 10, 15, 30, 60];
@@ -28,9 +74,42 @@ export function makeDefaultCollection(now = Date.now()) {
   };
 }
 
-export function makeDefaultSlideshow() {
+export function makeDefaultCollectionsV12(now = Date.now()) {
+  return [
+    {
+      id: REGULAR_COLLECTION_ID,
+      name: 'Regular Collection',
+      description: 'Clean alpine, desert, volcanic, and Nordic horizons for everyday browsing.',
+      builtin: true,
+      items: [...REGULAR_WALLPAPER_IDS],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: WORK_COLLECTION_ID,
+      name: 'Work Collection',
+      description: 'Calm architecture, minimal interiors, and focused studio environments.',
+      builtin: true,
+      items: [...WORK_WALLPAPER_IDS],
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: GAMING_COLLECTION_ID,
+      name: 'Gaming Collection',
+      description: 'Dynamic live and high-contrast wallpapers built for gaming setups.',
+      builtin: true,
+      items: [...GAMING_WALLPAPER_IDS],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+export function makeDefaultSlideshow(collectionId = DEFAULT_COLLECTION_ID, selectionType = 'collection') {
   return {
-    collectionId: DEFAULT_COLLECTION_ID,
+    selectionType: selectionType === 'wallpaper' ? 'wallpaper' : 'collection', // 'collection' | 'wallpaper'
+    collectionId,
     mode: 'manual', // 'manual' | 'timed' | 'newtab'
     intervalMinutes: 15,
     order: 'sequential', // 'sequential' | 'random'
@@ -39,9 +118,10 @@ export function makeDefaultSlideshow() {
   };
 }
 
-export function normalizeSlideshow(raw) {
-  const base = makeDefaultSlideshow();
+export function normalizeSlideshow(raw, fallbackCollectionId = DEFAULT_COLLECTION_ID) {
+  const base = makeDefaultSlideshow(fallbackCollectionId, 'collection');
   if (!raw || typeof raw !== 'object') return base;
+  const selectionType = raw.selectionType === 'wallpaper' ? 'wallpaper' : 'collection';
   const mode = raw.mode === 'timed' || raw.mode === 'newtab' ? raw.mode : 'manual';
   const order = raw.order === 'random' ? 'random' : 'sequential';
   const intervalRaw = Number(raw.intervalMinutes);
@@ -49,7 +129,8 @@ export function normalizeSlideshow(raw) {
     ? Math.max(MIN_INTERVAL_MINUTES, Math.min(MAX_INTERVAL_MINUTES, Math.round(intervalRaw)))
     : base.intervalMinutes;
   return {
-    collectionId: typeof raw.collectionId === 'string' && raw.collectionId.trim() ? raw.collectionId : DEFAULT_COLLECTION_ID,
+    selectionType,
+    collectionId: typeof raw.collectionId === 'string' && raw.collectionId.trim() ? raw.collectionId : fallbackCollectionId,
     mode,
     intervalMinutes,
     order,
@@ -62,8 +143,13 @@ function makeCollectionId() {
   return 'col_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
 }
 
-/** Ensure state.wallCollections exists and contains the default collection (without losing user changes). */
-export function ensureCollections(rawCollections, now = Date.now()) {
+/**
+ * Ensure state.wallCollections is a clean array of collection objects.
+ * When `seedDefault` is true (default, used for legacy installs / unit tests), guarantees
+ * the default Lumina Horizon collection exists if no collections are present yet.
+ * Passing `allowEmpty: true` respects users who intentionally deleted all default collections.
+ */
+export function ensureCollections(rawCollections, now = Date.now(), { allowEmpty = false } = {}) {
   const list = Array.isArray(rawCollections)
     ? rawCollections
         .filter((c) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim())
@@ -80,15 +166,87 @@ export function ensureCollections(rawCollections, now = Date.now()) {
         }))
     : [];
 
-  if (!list.some((c) => c.id === DEFAULT_COLLECTION_ID)) {
-    list.unshift(makeDefaultCollection(now));
+  if (!allowEmpty && list.length === 0) {
+    list.push(makeDefaultCollection(now));
   }
   return list;
 }
 
 export function getCollection(collections, id) {
-  const list = ensureCollections(collections);
-  return list.find((c) => c.id === id) || list.find((c) => c.id === DEFAULT_COLLECTION_ID) || list[0] || null;
+  const list = ensureCollections(collections, Date.now(), { allowEmpty: true });
+  return list.find((c) => c.id === id) || null;
+}
+
+/**
+ * Unambiguously resolve what controls the active wallpaper background and slideshow.
+ * - Individual wallpaper: NO collection controls the background, slideshow never runs.
+ * - Multi-item collection: ONLY that collection's items are eligible slideshow sources.
+ * - Single-item collection: Treated as a static wallpaper; slideshow never runs.
+ * - Empty collection: Slideshow never runs; returns `fallbackId` so background is never blank.
+ */
+export function resolveActiveSelection({
+  selectionType = 'collection',
+  collectionId = null,
+  wallpaperId = null,
+  collections = [],
+  availableIds = null,
+  fallbackId = 'lumina-alpine-night',
+} = {}) {
+  const safeFallback = wallpaperId && (!availableIds || availableIds.has(wallpaperId))
+    ? wallpaperId
+    : (availableIds && availableIds.size > 0 && !availableIds.has(fallbackId)
+        ? [...availableIds][0]
+        : fallbackId);
+
+  if (selectionType === 'wallpaper') {
+    return {
+      kind: 'wallpaper',
+      wallpaperId: safeFallback,
+      collection: null,
+      items: [],
+      canSlideshow: false,
+    };
+  }
+
+  const col = getCollection(collections, collectionId);
+  if (!col) {
+    return {
+      kind: 'wallpaper',
+      wallpaperId: safeFallback,
+      collection: null,
+      items: [],
+      canSlideshow: false,
+      missingCollectionId: collectionId,
+    };
+  }
+
+  const items = availableIds ? resolveCollectionItems(col, availableIds) : [...col.items];
+  if (items.length === 0) {
+    return {
+      kind: 'empty-collection',
+      wallpaperId: safeFallback,
+      collection: col,
+      items: [],
+      canSlideshow: false,
+    };
+  }
+  if (items.length === 1) {
+    return {
+      kind: 'single-collection',
+      wallpaperId: items[0],
+      collection: col,
+      items,
+      canSlideshow: false,
+    };
+  }
+  const activeId = items.includes(wallpaperId) ? wallpaperId : items[0];
+  return {
+    kind: 'collection',
+    wallpaperId: activeId,
+    collection: col,
+    items,
+    canSlideshow: true,
+  };
 }
 
 export function createCollection(collections, { name, description = '', items = [] } = {}, now = Date.now()) {
@@ -124,8 +282,7 @@ export function renameCollection(collections, id, name, description, now = Date.
 }
 
 export function deleteCollection(collections, id, now = Date.now()) {
-  if (id === DEFAULT_COLLECTION_ID) throw new Error('The default collection cannot be deleted.');
-  return ensureCollections(collections, now)
+  return ensureCollections(collections, now, { allowEmpty: true })
     .filter((c) => c.id !== id)
     .map((c) => ({ ...c, items: [...c.items] }));
 }
@@ -229,8 +386,14 @@ export async function coordinateSlideshowAdvance({
   tabId = Math.random().toString(36).slice(2, 8),
 }) {
   const cfg = normalizeSlideshow(slideshow);
+  if (cfg.selectionType === 'wallpaper') {
+    return { changed: false, id: currentId, state: null, reason: 'individual' };
+  }
   if (!Array.isArray(items) || items.length === 0) {
     return { changed: false, id: currentId, state: null, reason: 'empty' };
+  }
+  if (items.length === 1) {
+    return { changed: false, id: items[0], state: null, reason: 'single' };
   }
   if (reason !== 'manual' && (cfg.paused || cfg.mode === 'manual')) {
     return { changed: false, id: currentId, state: null, reason: 'inactive' };
