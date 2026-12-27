@@ -33,6 +33,10 @@ dialog.ui-pop p { margin: 0; }
 `;
 
 let styled = false;
+export function ensureDialogStyle() {
+  ensureStyle();
+}
+
 function ensureStyle() {
   if (styled) return;
   const s = document.createElement('style');

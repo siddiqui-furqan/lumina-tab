@@ -262,12 +262,78 @@ export function validatePreset(preset, widgetTypes, gridMetrics = null) {
   };
 }
 
-/** Apply a validated preset into the target setup (`setup()`) and settings without touching unrelated state. */
-export function applyPreset(preset, { setupObj, settingsObj, widgetTypes, gridMetrics = null }) {
+/** Summarize a preset for safe preview before applying (widget names, counts, and missing types). */
+export function describePreset(preset, widgetTypes) {
+  if (!preset || typeof preset !== 'object' || !Array.isArray(preset.widgets)) {
+    return { name: 'Preset', total: 0, supported: [], skipped: [] };
+  }
+  const supported = [];
+  const skipped = [];
+  for (const raw of preset.widgets) {
+    if (!raw || typeof raw !== 'object' || typeof raw.type !== 'string') continue;
+    const spec = widgetTypes?.[raw.type];
+    if (!spec) {
+      skipped.push(raw.type);
+    } else {
+      supported.push({
+        type: raw.type,
+        name: spec.name || raw.type,
+        size: raw.size || spec.size || '2x2',
+      });
+    }
+  }
+  return {
+    name: preset.name || 'Preset',
+    description: preset.description || '',
+    total: supported.length,
+    supported,
+    skipped: [...new Set(skipped)],
+  };
+}
+
+/** Capture a deep snapshot of the target setup's widgets & visibility for instant undo/recovery. */
+export function snapshotWidgets(setupObj, settingsObj = null, scopeId = 'shared') {
+  return {
+    scopeId,
+    at: Date.now(),
+    widgetsShown: settingsObj ? settingsObj.widgetsShown !== false : true,
+    widgets: clone(Array.isArray(setupObj?.widgets) ? setupObj.widgets : []),
+  };
+}
+
+/** Restore a previously captured widget snapshot back into the matching setup. */
+export function restoreWidgetsSnapshot(snapshot, setupObj, settingsObj = null) {
+  if (!snapshot || !setupObj || !Array.isArray(snapshot.widgets)) return false;
+  setupObj.widgets = clone(snapshot.widgets);
+  if (settingsObj && typeof snapshot.widgetsShown === 'boolean') {
+    settingsObj.widgetsShown = snapshot.widgetsShown;
+  }
+  return true;
+}
+
+/**
+ * Apply a validated preset into the target setup (`setup()`) and settings without touching unrelated state.
+ * `mode`: 'replace' (replaces current widgets) | 'append' (adds preset widgets alongside existing ones).
+ */
+export function applyPreset(preset, { setupObj, settingsObj, widgetTypes, gridMetrics = null, mode = 'replace' }) {
   const validated = validatePreset(preset, widgetTypes, gridMetrics);
+  if (mode === 'append') {
+    const existing = Array.isArray(setupObj.widgets) ? clone(setupObj.widgets) : [];
+    const combined = [...existing, ...validated.widgets];
+    packWidgets(combined, gridMetrics, { preservePositions: true });
+    setupObj.widgets = combined;
+    if (settingsObj && validated.widgetsShown) settingsObj.widgetsShown = true;
+    return {
+      widgetsShown: settingsObj ? settingsObj.widgetsShown !== false : true,
+      widgets: combined,
+      added: validated.widgets.length,
+      skipped: validated.skipped,
+      mode: 'append',
+    };
+  }
   setupObj.widgets = validated.widgets;
   if (settingsObj) settingsObj.widgetsShown = validated.widgetsShown;
-  return validated;
+  return { ...validated, mode: 'replace' };
 }
 
 export function renameCustomPreset(presets, id, newName) {

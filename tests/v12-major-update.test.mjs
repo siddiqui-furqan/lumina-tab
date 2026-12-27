@@ -339,7 +339,7 @@ test('source invariants for bug fixes, Minimal Mode, Clock Style, 250ms hover, a
   assert.match(app, /advanced:\s*true,[\s\S]{0,240}engine-dd/);
 
   // About section shows only the latest published release ZIP
-  assert.match(app, /const latest = releasesState\.releases\[0\];/);
+  assert.match(app, /releasesState\.releases\[0\]/);
   assert.match(app, /Download latest ZIP/);
   assert.ok(!app.includes('releasesState.releases.slice(0, 5)'));
 

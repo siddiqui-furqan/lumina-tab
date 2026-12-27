@@ -41,6 +41,7 @@ jobs:
           for f in js/*.js; do
             node --input-type=module --check < "$f"
           done
+          node --test tests/*.test.mjs
 
       - name: Build extension package
         run: |
@@ -48,7 +49,8 @@ jobs:
           ZIP_PATH="dist/Lumina-Tab-v${VERSION}.zip"
           mkdir -p dist
           zip -r "$ZIP_PATH" . \
-            -x ".git/*" ".github/*" "dist/*" "node_modules/*" "tests/*" "*.md" "*.tmp" ".DS_Store" "Thumbs.db" ".gitignore" ".claude/*"
+            -x ".git/*" ".github/*" ".agents/*" "AGENTS.md" "dist/*" "node_modules/*" "tests/*" "README.md" "PUBLISHING.md" "RELEASE_NOTES_*.md" "assets/logo*.html" "assets/icon-check.txt" "assets/showcase/*" "*.tmp" ".DS_Store" "Thumbs.db" ".gitignore" ".claude/*"
+          sha256sum "$ZIP_PATH" | tee "${ZIP_PATH}.sha256"
           ls -la dist
 
       - name: Verify archive integrity and required runtime files
@@ -56,7 +58,7 @@ jobs:
           VERSION=$(node -p "require('./manifest.json').version")
           ZIP_PATH="dist/Lumina-Tab-v${VERSION}.zip"
           unzip -t "$ZIP_PATH"
-          for req in manifest.json newtab.html styles.css engine.html engine.css LICENSE js/app.js js/background.js js/backup.js js/icons.js js/live-wallpaper.js js/picker-utils.js js/presets.js js/updates.js js/wallpaper-collections.js js/widgets.js assets/icon128.png assets/lumina-cerro.jpg assets/lumina-solstice.jpg assets/lumina-lofoten.jpg assets/lumina-alpine-night.jpg assets/lumina-alps.jpg assets/lumina-tatra.jpg assets/lumina-kawah-ijen.jpg assets/lumina-stac-arch.jpg assets/wallpapers/work/work-hermes-ginza.jpg assets/wallpapers/gaming/gaming-crown-shadow.mp4; do
+          for req in manifest.json newtab.html styles.css engine.html engine.css LICENSE THIRD_PARTY_NOTICES.md vendor/ort/NOTICE.txt assets/wallpapers/work/ATTRIBUTIONS.md js/app.js js/background.js js/backup.js js/clock-contrast.js js/icons.js js/live-wallpaper.js js/picker-utils.js js/presets.js js/updater.js js/updates.js js/wallpaper-catalog.js js/wallpaper-collections.js js/widgets.js assets/icon128.png assets/lumina-cerro.jpg assets/lumina-solstice.jpg assets/lumina-lofoten.jpg assets/lumina-alpine-night.jpg assets/lumina-alps.jpg assets/lumina-tatra.jpg assets/lumina-kawah-ijen.jpg assets/lumina-stac-arch.jpg assets/wallpapers/work/work-hermes-ginza.jpg assets/wallpapers/gaming/gaming-crown-shadow.mp4; do
             unzip -l "$ZIP_PATH" | awk '{print $NF}' | grep -qx "$req" || { echo "::error::Missing $req in release archive"; exit 1; }
           done
 

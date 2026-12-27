@@ -49,6 +49,7 @@ export function buildSettings(container, sections, ctx) {
     if (item.hint) {
       const h = document.createElement('div');
       h.className = 's-hint';
+      if (item.info) h.dataset.info = '1';
       wrap.append(h);
       refreshers.push(() => { h.textContent = text(item.hint); });
     }
@@ -83,12 +84,21 @@ export function buildSettings(container, sections, ctx) {
         btn.type = 'button';
         btn.setAttribute('role', 'radio');
         btn.textContent = o.label;
-        btn.addEventListener('click', () => commit(item, b, o.value));
+        if (o.title) btn.title = o.title;
+        btn.addEventListener('click', () => { if (!btn.disabled) commit(item, b, o.value); });
         seg.append(btn);
-        return [o.value, btn];
+        return [o, btn];
       });
       el.append(labelBlock(item), seg);
-      refreshers.push(() => { const v = b.get(); btns.forEach(([val, btn]) => btn.setAttribute('aria-checked', String(val === v))); });
+      refreshers.push(() => {
+        const v = b.get();
+        btns.forEach(([opt, btn]) => {
+          const isDisabled = typeof opt.disabled === 'function' ? !!opt.disabled() : !!opt.disabled;
+          btn.disabled = isDisabled;
+          if (opt.title) btn.title = typeof opt.title === 'function' ? (opt.title() || '') : opt.title;
+          btn.setAttribute('aria-checked', String(opt.value === v));
+        });
+      });
       return el;
     },
 
@@ -231,9 +241,17 @@ export function buildSettings(container, sections, ctx) {
   }
 
   function refreshAll() { refreshers.forEach((fn) => fn()); tidyHints(container); }
+  function openSection(id) {
+    const el = container.querySelector(`.s-section[data-id="${id}"]`);
+    if (!el) return;
+    if (!el.classList.contains('open')) {
+      el.querySelector('.s-head')?.click();
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }
   refreshAll();
   watchHints(container);
-  return { refresh: refreshAll };
+  return { refresh: refreshAll, openSection };
 }
 
 /* ---------- long hints become an ⓘ button ----------
@@ -241,8 +259,34 @@ export function buildSettings(container, sections, ctx) {
    shows in a popup on hover or keyboard focus. Shorter hints stay as they are. The tucked hint
    stays laid out (invisible, out of the flow) so it can be measured again when the panel resizes. */
 const INFO = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="4.9" r=".95" fill="currentColor"/></svg>';
-let tip = null, tipFor = null;
-function showTip(btn) {
+let tip = null, tipFor = null, tipPinned = false;
+function dismissTip() {
+  if (!tip) return;
+  tip.classList.remove('show');
+  if (tipFor) tipFor.setAttribute('aria-expanded', 'false');
+  tipFor = null;
+  tipPinned = false;
+  setTimeout(() => { if (!tipFor && tip.matches?.(':popover-open')) tip.hidePopover(); }, 200);
+}
+function onTipOutside(e) {
+  if (!tipFor || !tip) return;
+  if (tip.contains(e.target) || tipFor.contains(e.target)) return;
+  dismissTip();
+}
+function onTipKey(e) {
+  if (e.key === 'Escape' && tipFor) {
+    e.stopPropagation();
+    const prev = tipFor;
+    dismissTip();
+    prev.focus?.({ preventScroll: true });
+  }
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', onTipOutside, true);
+  document.addEventListener('keydown', onTipKey, true);
+}
+
+function showTip(btn, { pin = false } = {}) {
   const hint = btn.closest('.s-label')?.querySelector(':scope > .s-hint');
   if (!hint?.textContent) return;
   // The popup lives in the browser's top layer (a popover), so it shows over everything and is
@@ -255,9 +299,12 @@ function showTip(btn) {
   }
   if (tip.parentNode !== host) host.append(tip);
   if (top && !tip.matches(':popover-open')) tip.showPopover();
+  if (tipFor && tipFor !== btn) tipFor.setAttribute('aria-expanded', 'false');
   tip.textContent = hint.textContent;
   tipFor = btn;
+  tipPinned = pin || tipPinned;
   btn.setAttribute('aria-describedby', 's-tip');
+  btn.setAttribute('aria-expanded', 'true');
   tip.classList.remove('show');
   tip.style.left = tip.style.top = '0px';
   tip.style.transform = 'none';
@@ -272,11 +319,10 @@ function showTip(btn) {
   tip.style.transform = '';
   requestAnimationFrame(() => tip.classList.add('show'));
 }
-function hideTip(btn) {
+function hideTip(btn, { force = false } = {}) {
   if (tipFor !== btn || !tip) return;
-  tip.classList.remove('show'); tipFor = null;
-  // out of the top layer once it has faded (unless it was shown again meanwhile)
-  setTimeout(() => { if (!tipFor && tip.matches?.(':popover-open')) tip.hidePopover(); }, 200);
+  if (tipPinned && !force) return;
+  dismissTip();
 }
 
 export function tidyHints(root) {
@@ -284,18 +330,24 @@ export function tidyHints(root) {
     const label = hint.parentElement, title = label.querySelector(':scope > .s-title');
     if (!title || hint.hidden || !hint.offsetParent) continue;
     const lh = parseFloat(getComputedStyle(hint).lineHeight) || 16;
-    const long = hint.textContent.trim() && Math.round(hint.offsetHeight / lh) >= 3;
+    const explicit = hint.dataset.info === '1' && !!hint.textContent.trim();
+    const long = explicit || (hint.textContent.trim() && Math.round(hint.offsetHeight / lh) >= 2);
     label.classList.toggle('s-tipped', !!long);
     let btn = title.querySelector('.s-info');
     if (long && !btn) {
       btn = document.createElement('button');
       btn.type = 'button'; btn.className = 's-info'; btn.innerHTML = INFO;
-      btn.setAttribute('aria-label', 'More about this setting');
-      btn.addEventListener('mouseenter', () => showTip(btn));
+      btn.setAttribute('aria-label', `More about ${title.textContent.trim() || 'this setting'}`);
+      btn.setAttribute('aria-expanded', 'false');
+      btn.addEventListener('mouseenter', () => { if (!tipPinned) showTip(btn); });
       btn.addEventListener('focus', () => showTip(btn));
       btn.addEventListener('mouseleave', () => hideTip(btn));
       btn.addEventListener('blur', () => hideTip(btn));
-      btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); tipFor === btn ? hideTip(btn) : showTip(btn); });
+      btn.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (tipFor === btn && tipPinned) dismissTip();
+        else showTip(btn, { pin: true });
+      });
       title.append(btn);
     }
     if (btn) btn.hidden = !long;

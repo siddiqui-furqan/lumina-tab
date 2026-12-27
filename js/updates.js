@@ -98,18 +98,74 @@ export class UpdateError extends Error {
   }
 }
 
+export function summarizeReleaseNotes(body = '', maxLen = 220) {
+  const clean = String(body || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*\*?\*?Full Changelog\*?\*?:\s*https?:\/\/\S+\s*$/gim, '')
+    .replace(/^[#>*\-\s]+/gm, '')
+    .replace(/\*\*|__|\*|_|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? clean.slice(0, maxLen - 1).trimEnd() + '…' : clean;
+}
+
+export function formatLastChecked(ts, now = Date.now()) {
+  const n = Number(ts) || 0;
+  if (!n || n > now + 60000) return 'Not checked yet';
+  const diffMin = Math.floor((now - n) / 60000);
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin} min ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} hr ago`;
+  return new Date(n).toLocaleDateString();
+}
+
+export function getInstallChannelInfo() {
+  const hasUpdateUrl = (() => {
+    try { return !!globalThis.chrome?.runtime?.getManifest?.().update_url; } catch { return false; }
+  })();
+  if (hasUpdateUrl) {
+    return {
+      channel: 'store',
+      label: 'Managed / Store install',
+      canSelfUpdate: false,
+      canFolderUpdate: false,
+      explanation: 'Chrome updates this extension automatically through its update channel.',
+    };
+  }
+  const canFolderUpdate = typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
+  return {
+    channel: 'unpacked',
+    label: 'Unpacked (GitHub)',
+    canSelfUpdate: false,
+    canFolderUpdate,
+    explanation: 'Unpacked extensions cannot replace their own files silently in Chrome. Use optional one-click folder updates (after choosing your Lumina Tab folder once), or download the ZIP and reload in chrome://extensions. Your data and settings remain intact.',
+  };
+}
+
 export function parseRelease(j) {
   const sem = parseSemver(j.tag_name);
   const assets = Array.isArray(j.assets) ? j.assets : [];
-  const luminaZip = assets.find((a) => /lumina.*\.zip$/i.test(a.name || '') && isReleaseZip(a.browser_download_url))?.browser_download_url;
-  const anyZip = assets.find((a) => /\.zip$/i.test(a.name || '') && isReleaseZip(a.browser_download_url))?.browser_download_url;
+  const luminaAsset = assets.find((a) => /lumina.*\.zip$/i.test(a.name || '') && isReleaseZip(a.browser_download_url));
+  const anyAsset = assets.find((a) => /\.zip$/i.test(a.name || '') && isReleaseZip(a.browser_download_url));
+  const chosenAsset = luminaAsset || anyAsset || null;
   const notes = isReleasePage(j.html_url) ? j.html_url : RELEASES_URL;
+  const sha256 = typeof chosenAsset?.digest === 'string' && /^sha256:[0-9a-f]{64}$/i.test(chosenAsset.digest)
+    ? chosenAsset.digest.toLowerCase()
+    : '';
   return {
     version: sem ? sem.version : String(j.tag_name || '').replace(/^v/i, '').trim(),
     validVersion: !!sem,
     title: String(j.name || j.tag_name || '').slice(0, 120),
+    summary: summarizeReleaseNotes(j.body || ''),
     notes,
-    download: luminaZip || anyZip || notes,
+    download: chosenAsset?.browser_download_url || notes,
+    assetName: chosenAsset?.name ? String(chosenAsset.name).slice(0, 120) : '',
+    assetSize: Number(chosenAsset?.size) || 0,
+    sha256,
     publishedAt: j.published_at || j.created_at || '',
     prerelease: !!j.prerelease || !!sem?.pre,
     at: Date.now(),
@@ -126,8 +182,12 @@ function cleanCachedRelease(rel) {
     version: sem.version,
     validVersion: true,
     title: String(rel.title || `Lumina Tab ${sem.version}`).slice(0, 120),
+    summary: typeof rel.summary === 'string' ? rel.summary.slice(0, 260) : '',
     notes,
     download,
+    assetName: typeof rel.assetName === 'string' ? rel.assetName.slice(0, 120) : '',
+    assetSize: Number(rel.assetSize) || 0,
+    sha256: typeof rel.sha256 === 'string' && /^sha256:[0-9a-f]{64}$/i.test(rel.sha256) ? rel.sha256.toLowerCase() : '',
     publishedAt: typeof rel.publishedAt === 'string' ? rel.publishedAt : '',
     prerelease: !!rel.prerelease || !!sem.pre,
     at: Number(rel.at) || 0,

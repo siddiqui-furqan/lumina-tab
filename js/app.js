@@ -3,10 +3,11 @@ import * as store from './store.js';
 import {
   normalizeUrl, prettyName, scanPage, resolveIcon, resolveLocalIcon,
   iconFromImageUrl, iconFromFile, letterTile, SOURCE_LABEL, ICON_PIPELINE, imageBlobFromUrl,
+  DEFAULT_ICON_FIT, normalizeIconFit, renderFittedIcon,
 } from './icons.js';
 import { fetchCurrent, searchCities, currentPosition, iconSvg, describe } from './weather.js';
 import { buildSettings } from './settings-ui.js';
-import { uiConfirm, uiAlert, uiPrompt } from './ui-dialog.js';
+import { uiConfirm, uiAlert, uiPrompt, ensureDialogStyle } from './ui-dialog.js';
 import { createWidgetLayer, WIDGET_TYPES, isKnownWidget, moveModeMenuItem, showMoveModeMenu } from './widgets.js';
 import { createSearch, ENGINES } from './search.js';
 import { flip, exit, measure, play, reducedMotion } from './motion.js';
@@ -14,12 +15,31 @@ import { limitDrag, dropPosition } from './clock-drag.js';
 import { openNotes, NOTES_ICON } from './notes.js';
 import { setClock24 } from './timefmt.js';
 import { loadGoogleAccounts } from './google-widget.js';
-import { checkForUpdate, checkUpdateStatus, dismissUpdate, currentVersion, PRODUCT_NAME, REPO, REPO_URL, RELEASES_URL } from './updates.js';
+import {
+  checkForUpdate, checkUpdateStatus, dismissUpdate, currentVersion,
+  formatLastChecked, getInstallChannelInfo, PRODUCT_NAME, REPO, REPO_URL, RELEASES_URL,
+} from './updates.js';
+import {
+  canUseFolderUpdater, canReloadExtension, getSavedFolderState, chooseInstallFolder, forgetFolder,
+  installRelease, getRecoveryJournal, recoverInterruptedUpdate, clearRecoveryJournal,
+  getLastInstalledUpdate,
+} from './updater.js';
 import { pictureColors, clockFillFor, swatchBg, BASE_SWATCHES } from './palette.js';
 import { iconGridPanel, iconSvg as libIconSvg } from './icon-library.js';
 import { createBackupArchive, parseBackupFile, applyBackupPlan } from './backup.js';
-import { BUILTIN_PRESETS, createCustomPreset, applyPreset, renameCustomPreset, deleteCustomPreset } from './presets.js';
-import { hostOf, isPopCacheFresh, resolvePickerDisplaySrc, filterPopularApps, filterWidgetEntries } from './picker-utils.js';
+import {
+  BUILTIN_PRESETS, createCustomPreset, applyPreset, renameCustomPreset, deleteCustomPreset,
+  describePreset, snapshotWidgets, restoreWidgetsSnapshot,
+} from './presets.js';
+import {
+  BUILTINS, LUMINA_BUILTINS, WORK_BUILTINS, GAMING_BUILTINS, LEGACY_BUILTINS as CATALOG_LEGACY_BUILTINS,
+  getWallpaperMeta, resolveEffectiveClockStyle, effectiveWallpaperPreset,
+} from './wallpaper-catalog.js';
+import { ContrastCache, contrastCacheKey, estimateClockBand, sampleMediaContrast, deriveAdaptiveClockColor } from './clock-contrast.js';
+import {
+  hostOf, isPopCacheFresh, resolvePickerDisplaySrc, filterWidgetEntries,
+  APP_CATEGORIES, APP_CATALOG, pickerHeading, filterCatalogApps,
+} from './picker-utils.js';
 import {
   DEFAULT_COLLECTION_ID, REGULAR_COLLECTION_ID, WORK_COLLECTION_ID, GAMING_COLLECTION_ID,
   DEFAULT_WALLPAPER_IDS, REGULAR_WALLPAPER_IDS, WORK_WALLPAPER_IDS, GAMING_WALLPAPER_IDS, DEFAULT_SLIDESHOW_INTERVALS,
@@ -71,10 +91,12 @@ const DEFAULT_SETTINGS = {
   weatherLoc: null,        // null = not set yet, { auto: true } = my location, else a city { name, lat, lon }
   clockScale: 100,     // % of the default clock size
   clockWeight: 400,    // 200–700 (variable font)
-  clockColor: 'default', // 'default' (white, or dark on a light wallpaper) | 'white' | 'dark' | 'w0'–'w4' | 'custom'
+  clockColor: 'auto',  // 'auto' (adaptive contrast) | 'white' | 'dark' | 'w0'–'w4' | 'custom' (legacy 'default' treated as 'auto')
   clockCustom: '#ffb36b',  // the colour picker's choice
+  clockTreatment: 'auto',  // 'auto' | 'none' | 'soft' | 'strong' (shadow/contrast treatment)
+  depthStrength: 100,      // 0–100: occlusion strength of foreground depth layer (where supported)
   wallBlur: 0,             // 0–20: how much the wallpaper is blurred
-  clockStyle: 'depth',     // 'depth' | 'normal'
+  clockStyle: 'auto',      // 'auto' | 'depth' | 'normal'
   clockFade: 0,            // 0–100: how much the clock fades out toward its bottom
   clockSeconds: false,     // Clock → Show seconds (per wallpaper)
   // Minimal top bar: each control can be hidden on its own (global, not per wallpaper)
@@ -99,14 +121,22 @@ const watchKey = (id) => 'watch:' + id;
 // The clock belongs to the wallpaper on each mode. profile.wallClocks[wallpaperId] keeps
 // position (`top`), the CLOCK_KEYS, and whether the date shows. Switching pictures
 // restores that picture's clock instead of carrying the last one over.
-const CLOCK_KEYS = ['clock24', 'clockMini', 'clockStyle', 'clockScale', 'clockWeight', 'clockColor', 'clockCustom', 'clockFade', 'clockSeconds'];
+const CLOCK_KEYS = ['clock24', 'clockMini', 'clockStyle', 'clockScale', 'clockWeight', 'clockColor', 'clockCustom', 'clockFade', 'clockSeconds', 'depthStrength', 'clockTreatment'];
 const activeOf = (st) => st.profiles.find((p) => p.id === st.activeProfile);
 const wallKey = (p) => p?.wallpaper || 'builtin';
 function clockDefaults(id) {
-  const b = BUILTINS[id];
+  const meta = getWallpaperMeta(id, currentWallRec?.id === id ? currentWallRec : null);
+  const preset = effectiveWallpaperPreset(meta, null);
   const d = {};
   for (const k of CLOCK_KEYS) d[k] = DEFAULT_SETTINGS[k];
-  if (b?.clockFade != null) d.clockFade = b.clockFade;
+  d.clockStyle = preset.clockStyle || 'auto';
+  d.clockColor = preset.clockColor || 'auto';
+  d.clockCustom = preset.clockCustom || DEFAULT_SETTINGS.clockCustom;
+  d.clockScale = preset.clockScale ?? DEFAULT_SETTINGS.clockScale;
+  d.clockWeight = preset.clockWeight ?? DEFAULT_SETTINGS.clockWeight;
+  d.clockFade = preset.clockFade ?? DEFAULT_SETTINGS.clockFade;
+  d.depthStrength = preset.depthStrength ?? 100;
+  d.clockTreatment = preset.clockTreatment || 'auto';
   return d;
 }
 function stashClock(st = state) {
@@ -181,9 +211,17 @@ function normalize(st) {
     st.minimalModeMigrated = true;
   }
   st.settings.minimalMode = !!st.settings.minimalMode;
-  if (st.settings.clockStyle !== 'normal' && st.settings.clockStyle !== 'depth') {
-    st.settings.clockStyle = 'depth';
+  if (!['auto', 'normal', 'depth'].includes(st.settings.clockStyle)) {
+    st.settings.clockStyle = 'auto';
   }
+  if (st.settings.clockColor === 'default' || !st.settings.clockColor) {
+    st.settings.clockColor = 'auto';
+  }
+  if (!['auto', 'none', 'soft', 'strong'].includes(st.settings.clockTreatment)) {
+    st.settings.clockTreatment = 'auto';
+  }
+  const ds = Number(st.settings.depthStrength);
+  st.settings.depthStrength = Number.isFinite(ds) ? Math.max(0, Math.min(100, Math.round(ds))) : 100;
   // "No location" used to mean "my location": keep that for anyone who already had weather on.
   if (!st.wxLocSet) {
     if (st.settings.weatherOn && !st.settings.weatherLoc) st.settings.weatherLoc = { auto: true };
@@ -234,7 +272,7 @@ function normalize(st) {
   // One-time idempotent v1.2 default installation for existing installations:
   // - Preserves all existing collections, modes, custom names, wallpapers, and settings untouched.
   // - Adds missing Regular/Work/Gaming default collections (by ID).
-  // - Adds missing Gaming mode (if room under MAX_MODES) mapped to Gaming Collection.
+  // - Adds missing Gaming mode mapped to Gaming Collection.
   // - Marks v12DefaultsInstalled = true so deleted defaults never silently reappear.
   if (!st.v12DefaultsInstalled) {
     const existingColIds = new Set(st.wallCollections.map((c) => c.id));
@@ -245,7 +283,7 @@ function normalize(st) {
       }
     }
     const hasGaming = st.profiles.some((p) => p.id === 'gaming');
-    if (!hasGaming && st.profiles.length < MAX_MODES) {
+    if (!hasGaming) {
       const gm = MODES.find((m) => m.id === 'gaming');
       if (gm) {
         const gamingApps = normalizeAppNotes(
@@ -391,11 +429,16 @@ function applyAllSettings() {
 
 function applyTypeStyle() {
   const st = state.settings, root = document.documentElement.style;
+  const meta = currentWallpaperMeta();
+  const effStyle = resolveEffectiveClockStyle(st.clockStyle, meta);
   document.body.classList.toggle('no-date', st.showDate === false);
-  document.body.classList.toggle('clock-normal', st.clockStyle === 'normal');
+  document.body.classList.toggle('clock-normal', effStyle.style === 'normal');
+  document.body.classList.toggle('clock-depth-fallback', !!effStyle.fallback);
   root.setProperty('--clock-scale', st.clockScale / 100);
   root.setProperty('--clock-weight', st.clockWeight);
   root.setProperty('--wall-blur', st.wallBlur || 0);
+  const ds = Math.max(0, Math.min(100, Number(st.depthStrength ?? 100)));
+  root.setProperty('--depth-strength', String(effStyle.style === 'depth' ? ds / 100 : 0));
   setClock24(st.clock24); // widgets, weather and Notes follow the clock's 12/24-hour choice
   root.setProperty('--bar-scale', st.barScale / 100);
   document.body.classList.toggle('clock-mini', !!st.clockMini);
@@ -447,7 +490,6 @@ const LEGACY_MODE_META = {
   chill: MODES[0],
 };
 const modeMeta = (id) => MODES.find((m) => m.id === id) || LEGACY_MODE_META[id];
-const MAX_MODES = 5;
 const EXTRA_MODE_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>';
 
 function freshState() {
@@ -1269,13 +1311,23 @@ async function fetchIconFor(app, { skipBrandfetch = false } = {}) {
 async function applyIcon(app, res) {
   if (res.kind === 'remote') {
     app.icon = { kind: 'remote', url: res.url, source: res.source, at: Date.now(), pv: ICON_PIPELINE };
+    delete app.iconFit;
     iconCache.delete(app.id);
-    await store.remove('icon:' + app.id);
+    await store.remove(['icon:' + app.id, 'iconorig:' + app.id]);
   } else {
     app.icon = { kind: 'data', source: res.source, at: Date.now(), pv: ICON_PIPELINE };
     iconCache.set(app.id, res.dataUrl);
     showIcon(app.id, res.dataUrl);
-    await store.set({ ['icon:' + app.id]: res.dataUrl });
+    const writes = { ['icon:' + app.id]: res.dataUrl };
+    if (res.source === 'custom' && res.originalDataUrl) {
+      writes['iconorig:' + app.id] = res.originalDataUrl;
+      app.icon.hasOriginal = true;
+      app.iconFit = normalizeIconFit(res.fit || app.iconFit || DEFAULT_ICON_FIT);
+    } else if (res.source !== 'custom') {
+      delete app.iconFit;
+      await store.remove('iconorig:' + app.id).catch(() => {});
+    }
+    await store.set(writes);
   }
   if (res.source === 'brandfetch') delete app.bfMissAt;
   // Keep popular-pick cache synchronized with dock resolutions so both surfaces match.
@@ -1504,7 +1556,7 @@ async function removeApp(app) {
   s.apps = (s.apps || []).filter((a) => a !== app);
   if (!isIconReferenced(app.id)) {
     iconCache.delete(app.id);
-    await store.remove('icon:' + app.id);
+    await store.remove(['icon:' + app.id, 'iconorig:' + app.id]);
   }
   save();
   renderDock();
@@ -1518,9 +1570,62 @@ const f = {
   prevIcon: $('#previewIcon'), prevName: $('#previewName'), prevSrc: $('#previewSrc'),
   err: $('#appError'), save: $('#appSave'), remove: $('#appRemove'),
   iconUrl: $('#iconUrl'), iconFile: $('#iconFile'), opts: $('.icon-opts'),
+  fitPanel: $('#iconFitPanel'), fitAuto: $('#iconAutoFit'), fitMode: $('#iconFitMode'),
+  fitScale: $('#iconFitScale'), fitScaleOut: $('#iconFitScaleOut'),
+  fitX: $('#iconFitX'), fitXOut: $('#iconFitXOut'),
+  fitY: $('#iconFitY'), fitYOut: $('#iconFitYOut'),
+  fitReset: $('#iconFitReset'), fitNote: $('#iconFitNote'),
 };
-let draft = null;   // { app (existing or null), url, name, nameTouched, icon:{kind,url|dataUrl,source} }
+let draft = null;   // { app (existing or null), url, name, nameTouched, icon:{kind,url|dataUrl,source,originalDataUrl?,fit?}, fit }
 let lookupSeq = 0;
+
+function syncFitPanel() {
+  const canFit = !!(draft?.icon?.source === 'custom' && draft?.icon?.originalDataUrl);
+  if (!f.fitPanel) return;
+  f.fitPanel.hidden = !canFit;
+  if (!canFit) return;
+  const fit = normalizeIconFit(draft.fit);
+  draft.fit = fit;
+  f.fitAuto.checked = !!fit.autoFit;
+  f.fitMode.querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === fit.mode)));
+  f.fitScale.value = String(fit.scale);
+  f.fitScaleOut.textContent = `${fit.scale}%`;
+  f.fitX.value = String(fit.x);
+  f.fitXOut.textContent = `${fit.x}%`;
+  f.fitY.value = String(fit.y);
+  f.fitYOut.textContent = `${fit.y}%`;
+  for (const r of [f.fitScale, f.fitX, f.fitY]) {
+    r.style.setProperty('--fill', ((r.value - r.min) / (r.max - r.min)) * 100 + '%');
+  }
+  if (f.fitNote) {
+    f.fitNote.textContent = draft.icon.trimmed
+      ? `Detected ${Math.round((draft.icon.trimRatio || 0) * 100)}% transparent margin · original preserved.`
+      : 'Original upload is preserved non-destructively.';
+  }
+}
+
+let fitRenderSeq = 0;
+async function rerenderDraftFit() {
+  if (!draft?.icon?.originalDataUrl) return;
+  const seq = ++fitRenderSeq;
+  const fit = normalizeIconFit(draft.fit);
+  draft.fit = fit;
+  syncFitPanel();
+  try {
+    const out = await renderFittedIcon(draft.icon.originalDataUrl, fit);
+    if (seq !== fitRenderSeq) return;
+    draft.icon.dataUrl = out.dataUrl;
+    draft.icon.trimmed = out.trimmed;
+    draft.icon.trimRatio = out.trimRatio;
+    draft.icon.fit = out.fit;
+    setPreview();
+    if (f.fitNote) {
+      f.fitNote.textContent = out.trimmed
+        ? `Detected ${Math.round((out.trimRatio || 0) * 100)}% transparent margin · original preserved.`
+        : 'Original upload is preserved non-destructively.';
+    }
+  } catch { /* keep last preview */ }
+}
 
 function setPreview() {
   const img = draft.icon
@@ -1541,6 +1646,7 @@ function setPreview() {
     : draft.icon ? `Icon: ${SOURCE_LABEL[draft.icon.source] || draft.icon.source}`
       : 'Paste a link to find its icon';
   f.save.disabled = !!draft.busy || !f.url.value.trim();
+  syncFitPanel();
 }
 
 function showError(msg) {
@@ -1548,13 +1654,17 @@ function showError(msg) {
   f.err.hidden = !msg;
 }
 
-function openEditor(app = null) {
+async function openEditor(app = null) {
+  const existingOrig = app?.icon?.source === 'custom'
+    ? ((await store.get('iconorig:' + app.id).catch(() => ({})))['iconorig:' + app.id] || iconCache.get(app.id) || null)
+    : null;
   draft = {
     app,
     url: app?.url || '',
     name: app?.name || '',
     nameTouched: !!app,
-    icon: app ? (app.icon?.kind === 'remote' ? { ...app.icon } : app.icon ? { ...app.icon, dataUrl: iconCache.get(app.id) } : null) : null,
+    icon: app ? (app.icon?.kind === 'remote' ? { ...app.icon } : app.icon ? { ...app.icon, dataUrl: iconCache.get(app.id), ...(existingOrig ? { originalDataUrl: existingOrig } : {}) } : null) : null,
+    fit: normalizeIconFit(app?.iconFit || DEFAULT_ICON_FIT),
     busy: false,
   };
   f.title.textContent = app ? 'Edit app' : 'Add an app';
@@ -1563,7 +1673,7 @@ function openEditor(app = null) {
   f.url.value = draft.url;
   f.name.value = draft.name;
   f.iconUrl.value = '';
-  f.opts.open = false;
+  f.opts.open = !!(app?.icon?.source === 'custom' && existingOrig);
   showError('');
   setPreview();
   dlg.showModal();
@@ -1613,9 +1723,17 @@ async function withBusy(fn) {
     if (seq === lookupSeq) { draft.busy = false; setPreview(); }
   }
 }
-$('#iconUrlBtn').addEventListener('click', () => withBusy(() => iconFromImageUrl(f.iconUrl.value)));
+$('#iconUrlBtn').addEventListener('click', () => withBusy(() => iconFromImageUrl(f.iconUrl.value, draft.fit)));
 f.iconUrl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#iconUrlBtn').click(); } });
-f.iconFile.addEventListener('change', () => { const file = f.iconFile.files[0]; f.iconFile.value = ''; withBusy(() => iconFromFile(file)); });
+f.iconFile.addEventListener('change', () => { const file = f.iconFile.files[0]; f.iconFile.value = ''; if (file) withBusy(() => iconFromFile(file, draft.fit)); });
+f.fitAuto?.addEventListener('change', () => { if (!draft) return; draft.fit.autoFit = f.fitAuto.checked; rerenderDraftFit(); });
+f.fitMode?.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => { if (!draft) return; draft.fit.mode = btn.dataset.mode === 'cover' ? 'cover' : 'contain'; rerenderDraftFit(); });
+});
+f.fitScale?.addEventListener('input', () => { if (!draft) return; draft.fit.scale = +f.fitScale.value; rerenderDraftFit(); });
+f.fitX?.addEventListener('input', () => { if (!draft) return; draft.fit.x = +f.fitX.value; rerenderDraftFit(); });
+f.fitY?.addEventListener('input', () => { if (!draft) return; draft.fit.y = +f.fitY.value; rerenderDraftFit(); });
+f.fitReset?.addEventListener('click', () => { if (!draft) return; draft.fit = { ...DEFAULT_ICON_FIT }; rerenderDraftFit(); });
 $('#iconAutoBtn').addEventListener('click', () => {
   let url;
   try { url = normalizeUrl(f.url.value); } catch (e) { showError(e.message); return; }
@@ -1649,33 +1767,10 @@ $('#appForm').addEventListener('submit', async (e) => {
 });
 /* ============================ + menu (apps / widgets) ============================ */
 
-// Popular picks. Chill leans to watching and social, Work to tools.
-const POPULAR = {
-  chill: [
-    ['YouTube', 'https://www.youtube.com/'], ['Netflix', 'https://www.netflix.com/'], ['Prime Video', 'https://www.primevideo.com/'],
-    ['Spotify', 'https://open.spotify.com/'], ['Instagram', 'https://www.instagram.com/'], ['WhatsApp', 'https://web.whatsapp.com/'],
-    ['YouTube Music', 'https://music.youtube.com/'], ['X', 'https://x.com/'], ['Reddit', 'https://www.reddit.com/'],
-    ['Twitch', 'https://www.twitch.tv/'], ['Disney+', 'https://www.disneyplus.com/'], ['JioHotstar', 'https://www.hotstar.com/'],
-    ['Crunchyroll', 'https://www.crunchyroll.com/'], ['Apple TV', 'https://tv.apple.com/'], ['Pinterest', 'https://www.pinterest.com/'],
-  ],
-  work: [
-    ['Gmail', 'https://mail.google.com/'], ['Calendar', 'https://calendar.google.com/'], ['Drive', 'https://drive.google.com/'],
-    ['Docs', 'https://docs.google.com/'], ['Sheets', 'https://sheets.google.com/'], ['Notion', 'https://www.notion.so/'],
-    ['Slack', 'https://app.slack.com/'], ['GitHub', 'https://github.com/'], ['Figma', 'https://www.figma.com/'],
-    ['Claude', 'https://claude.ai/'], ['ChatGPT', 'https://chatgpt.com/'], ['LinkedIn', 'https://www.linkedin.com/'],
-    ['Outlook', 'https://outlook.office.com/'], ['Teams', 'https://teams.microsoft.com/'], ['Zoom', 'https://app.zoom.us/'],
-    ['Canva', 'https://www.canva.com/'], ['Trello', 'https://trello.com/'],
-    ['Google Meet', 'https://meet.google.com/'], ['Gemini', 'https://gemini.google.com/'], ['Perplexity', 'https://www.perplexity.ai/'],
-    ['Jira', 'https://www.atlassian.com/software/jira'], ['Asana', 'https://app.asana.com/'], ['Linear', 'https://linear.app/'],
-    ['Miro', 'https://miro.com/'], ['Dropbox', 'https://www.dropbox.com/'], ['Airtable', 'https://airtable.com/'],
-    ['ClickUp', 'https://app.clickup.com/'], ['Google Keep', 'https://keep.google.com/'], ['Microsoft 365', 'https://www.office.com/'],
-    ['Stack Overflow', 'https://stackoverflow.com/'], ['Discord', 'https://discord.com/app'], ['Todoist', 'https://app.todoist.com/'],
-  ],
-};
 const addSheet = $('#addSheet');
 const addSearchEl = $('#addSearch');
 const addSearchClear = $('#addSearchClear');
-let popSet = 'chill';
+let activeAppCat = 'all';
 let addTab = 'apps';
 let addQuery = '';
 
@@ -1687,7 +1782,7 @@ function syncAddSearchUi() {
 function openAddSheet(tab = 'apps') {
   setDrawer(false);
   closeSettings();
-  popSet = state.activeProfile === 'work' ? 'work' : 'chill';
+  activeAppCat = 'all';
   addQuery = '';
   syncAddSearchUi();
   showAddTab(tab);
@@ -1966,27 +2061,30 @@ async function renderPopular({ fan = false } = {}) {
   const q = addQuery.trim().toLowerCase();
   const sets = $('#popSets');
   sets.innerHTML = '';
-  sets.hidden = !!q;
-  if (!q) {
-    for (const [id, label] of [['chill', 'Chill picks'], ['work', 'Work picks']]) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      b.setAttribute('aria-checked', String(popSet === id));
-      b.addEventListener('click', () => { if (popSet === id) return; popSet = id; renderPopular({ fan: true }); });
-      sets.append(b);
-    }
+  sets.hidden = false;
+  for (const cat of APP_CATEGORIES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.className = 'as-cat-chip';
+    b.textContent = cat.label;
+    b.setAttribute('aria-selected', String(activeAppCat === cat.id));
+    b.addEventListener('click', () => {
+      if (activeAppCat === cat.id) return;
+      activeAppCat = cat.id;
+      renderPopular({ fan: true });
+    });
+    sets.append(b);
   }
-  const baseTitle = (modesOn() && state.settings.splitModes) ? `Popular apps · adding to ${profile().name}` : 'Popular apps';
-  $('#popTitle').textContent = q ? 'Matching apps' : baseTitle;
+  $('#popTitle').textContent = pickerHeading(profile()?.name, { hasQuery: !!q, modesVisible: modesOn() });
   const have = new Map(barApps().map((a) => [hostOf(a.url), a]));
   const cache = await loadPopIcons();
   const grid = $('#popGrid');
   grid.innerHTML = '';
-  const showNotes = !q || 'notes'.includes(q);
+  const showNotes = (activeAppCat === 'all' || activeAppCat === 'productivity') && (!q || 'notes'.includes(q));
   if (showNotes) grid.append(notesPopItem());
-  const entries = filterPopularApps(POPULAR, popSet, q);
-  for (const [name, url] of entries) {
+  const entries = filterCatalogApps(APP_CATALOG, activeAppCat, q);
+  for (const { name, url } of entries) {
     const host = hostOf(url);
     const mine = have.get(host);
     const saved = cache[host];
@@ -2014,7 +2112,6 @@ async function renderPopular({ fan = false } = {}) {
     if (!savedFresh) queuePopIcon(name, url, host);
     b.addEventListener('click', async () => {
       if (b.classList.contains('added')) {
-        // Ticked: untick to take it off the bar.
         const s = setup();
         s.apps = (s.apps || []).filter((a) => hostOf(a.url) !== host);
         popAnim(b, false);
@@ -2034,15 +2131,32 @@ async function renderPopular({ fan = false } = {}) {
       b.title = `Remove ${name} from your bar`;
       b.setAttribute('aria-pressed', 'true');
       save();
-      await renderDock();          // without a cached icon it's looked up in the background
+      await renderDock();
     });
     grid.append(b);
   }
-  $('#popEmpty').hidden = showNotes || entries.length > 0;
-  // Switching between Chill and Work picks: the new ones fan in.
+  const emptyEl = $('#popEmpty');
+  const isEmpty = !showNotes && entries.length === 0;
+  emptyEl.hidden = !isEmpty;
+  if (isEmpty) {
+    emptyEl.innerHTML = '';
+    const msg = document.createElement('span');
+    msg.textContent = activeAppCat !== 'all'
+      ? `No apps in ${APP_CATEGORIES.find((c) => c.id === activeAppCat)?.label || 'this category'}${q ? ` matching “${addQuery.trim()}”` : ''}. `
+      : 'No matching apps. You can still add any website below.';
+    emptyEl.append(msg);
+    if (activeAppCat !== 'all') {
+      const showAll = document.createElement('button');
+      showAll.type = 'button';
+      showAll.className = 'btn sm ghost as-empty-btn';
+      showAll.textContent = 'Show All';
+      showAll.addEventListener('click', () => { activeAppCat = 'all'; renderPopular({ fan: true }); });
+      emptyEl.append(showAll);
+    }
+  }
   if (fan && !reducedMotion()) [...grid.children].forEach((el, i) => el.animate(
     [{ opacity: 0, transform: 'translateY(10px) scale(.94)' }, { opacity: 1, transform: 'none' }],
-    { duration: 380, delay: Math.min(i, 18) * 18, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' }));
+    { duration: 320, delay: Math.min(i, 16) * 14, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' }));
 }
 
 // Adding pops the icon up; removing gives it a little squash.
@@ -2079,6 +2193,19 @@ function notesPopItem() {
   return b;
 }
 
+// Custom App header shortcut: smoothly reveal the existing Add a link form from anywhere in the picker.
+$('#asCustomShortcut')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  const form = $('#asAdd');
+  if (!form) return;
+  form.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'end' });
+  form.classList.remove('as-own-pulse');
+  void form.offsetWidth;
+  form.classList.add('as-own-pulse');
+  setTimeout(() => { $('#asUrl')?.focus({ preventScroll: true }); }, reducedMotion() ? 0 : 280);
+});
+
 function renderWidgetCards() {
   const q = addQuery.trim();
   const box = $('#widgetCards');
@@ -2095,29 +2222,52 @@ function renderWidgetCards() {
   if (!q) {
     const head = document.createElement('div');
     head.className = 'as-preset-head';
-    head.innerHTML = '<span class="as-title">Presets</span>';
+    head.innerHTML = '<div class="as-preset-titles"><span class="as-title">Presets</span><span class="as-preset-sub">Layouts ask before replacing existing widgets</span></div>';
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
-    saveBtn.className = 'btn sm ghost';
+    saveBtn.className = 'btn sm primary';
     saveBtn.textContent = 'Save current';
+    saveBtn.disabled = !(setup().widgets || []).length;
     saveBtn.addEventListener('click', () => saveCurrentPreset());
     head.append(saveBtn);
-    const pills = document.createElement('div');
-    pills.className = 'as-preset-pills';
-    for (const p of [...BUILTIN_PRESETS, ...(state.presets || [])]) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'as-preset-pill';
-      b.textContent = p.name;
-      b.title = p.builtIn ? `${p.description || p.name} (Built-in)` : `Custom preset (${(p.widgets || []).length} widgets)`;
-      b.addEventListener('click', async () => {
-        addSheet.close();
-        await applyWidgetPreset(p);
-      });
-      pills.append(b);
-    }
-    strip.append(head, pills);
+    strip.append(head);
+
+    const addGroup = (label, items) => {
+      if (!items.length) return;
+      const g = document.createElement('div');
+      g.className = 'as-preset-group';
+      const gl = document.createElement('div');
+      gl.className = 'as-preset-group-label';
+      gl.textContent = label;
+      const pills = document.createElement('div');
+      pills.className = 'as-preset-pills';
+      for (const p of items) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'as-preset-pill';
+        b.textContent = p.name;
+        b.title = p.builtIn ? `${p.description || p.name} (Built-in)` : `Saved preset (${(p.widgets || []).length} widgets)`;
+        b.addEventListener('click', async () => {
+          addSheet.close();
+          await applyWidgetPreset(p);
+        });
+        pills.append(b);
+      }
+      g.append(gl, pills);
+      strip.append(g);
+    };
+    addGroup('Built-in', BUILTIN_PRESETS);
+    addGroup('Saved', state.presets || []);
   }
+
+  let catTitle = $('#widgetCatTitle');
+  if (!catTitle) {
+    catTitle = document.createElement('div');
+    catTitle.id = 'widgetCatTitle';
+    catTitle.className = 'as-preset-group-label as-widget-cat-title';
+    box.before(catTitle);
+  }
+  catTitle.textContent = q ? 'Matching widgets' : 'Individual widgets';
 
   const entries = filterWidgetEntries(WIDGET_TYPES, q);
   for (const [type, t] of entries) {
@@ -2224,13 +2374,44 @@ const SETTINGS = [
       {
         type: 'segment', key: 'clockStyle', label: 'Clock style',
         hint: () => {
-          if (state.settings.clockStyle === 'normal') return 'Standard clock layered in front of the scene';
-          return currentWallpaperHasDepth()
-            ? 'Depth clock layered behind mountain cut-outs'
-            : 'Normal view — this wallpaper has no depth cut-out';
+          const meta = currentWallpaperMeta();
+          const eff = resolveEffectiveClockStyle(state.settings.clockStyle, meta);
+          if (!meta.capabilities.hasDepth) return meta.capabilities.depthReason;
+          if (eff.requested === 'auto') return `Auto (${eff.style === 'depth' ? 'Depth Clock' : 'Normal Clock'}) — recommended for ${meta.name}`;
+          return eff.style === 'depth'
+            ? 'Depth clock layered behind the foreground cut-out'
+            : 'Normal clock layered in front of the scene';
         },
-        options: [{ value: 'depth', label: 'Depth Clock' }, { value: 'normal', label: 'Normal Clock' }],
+        options: [
+          { value: 'auto', label: 'Auto' },
+          {
+            value: 'depth',
+            label: 'Depth',
+            disabled: () => !currentWallpaperHasDepth(),
+            title: () => (currentWallpaperHasDepth() ? 'Place clock behind foreground cut-out' : currentWallpaperMeta().capabilities.depthReason),
+          },
+          { value: 'normal', label: 'Normal' },
+        ],
         onChange: () => applyTypeStyle(),
+      },
+      {
+        type: 'slider', key: 'depthStrength', label: 'Depth level', advanced: true, min: 0, max: 100, step: 1, format: pct,
+        hint: 'Controls how strongly the foreground cut-out overlaps the clock',
+        when: () => currentWallpaperHasDepth(),
+        off: () => !!state.settings.clockMini || resolveEffectiveClockStyle(state.settings.clockStyle, currentWallpaperMeta()).style !== 'depth',
+        onChange: () => applyTypeStyle(),
+      },
+      {
+        type: 'segment', key: 'clockTreatment', label: 'Contrast', advanced: true,
+        hint: 'Shadow treatment for legibility on bright or detailed scenes',
+        options: [
+          { value: 'auto', label: 'Auto' },
+          { value: 'none', label: 'Clean' },
+          { value: 'soft', label: 'Soft' },
+          { value: 'strong', label: 'Strong' },
+        ],
+        off: () => !!state.settings.clockMini,
+        onChange: () => applyClockColor(),
       },
       {
         type: 'slider', label: 'Position', hint: 'Saved with this wallpaper, along with the rest of the clock', min: 2, max: 40, step: 0.5, format: pct,
@@ -2263,7 +2444,13 @@ const SETTINGS = [
         hint: 'In line with the mode switch',
         onChange: () => { applyTypeStyle(); settingsUI.refresh(); },
       },
-      { type: 'buttons', buttons: [{ label: 'Reset clock', onClick: resetClock }] },
+      {
+        type: 'buttons',
+        buttons: [
+          { label: 'Customize wallpaper', kind: 'primary', onClick: () => openWallpaperEditor(profile().wallpaper || FALLBACK_WALL_ID) },
+          { label: 'Reset clock', onClick: resetClock },
+        ],
+      },
     ],
   },
   {
@@ -2280,18 +2467,18 @@ const SETTINGS = [
     },
     items: [
       {
-        type: 'segment', key: 'headerVisibility', label: 'Header button visibility',
+        type: 'segment', key: 'headerVisibility', label: 'Header button visibility', info: true,
         hint: () => (state.settings.headerVisibility === 'hover'
-          ? 'Top controls reveal on hover, keyboard focus or tap'
-          : 'Keep mode switcher, widgets and night buttons visible'),
+          ? 'Top controls reveal on hover, keyboard focus or tap.'
+          : 'Keep mode switcher, widgets and night buttons visible.'),
         options: [{ value: 'always', label: 'Always visible' }, { value: 'hover', label: 'Show on hover' }],
         onChange: () => applyHeaderVisibility(),
       },
       {
-        type: 'segment', key: 'dockControlsVisibility', label: 'Dock controls visibility',
+        type: 'segment', key: 'dockControlsVisibility', label: 'Dock controls visibility', info: true,
         hint: () => (state.settings.dockControlsVisibility === 'hover'
-          ? 'Settings and + collapse until you hover the dock’s right edge (250ms) or focus with keyboard'
-          : 'Keep Settings and + always visible on the dock'),
+          ? 'Settings and + collapse until you hover the dock’s right edge (250ms) or focus with keyboard.'
+          : 'Keep Settings and + always visible on the dock.'),
         options: [{ value: 'always', label: 'Always visible' }, { value: 'hover', label: 'Hide until needed' }],
         onChange: () => applyDockControlsVisibility(),
       },
@@ -2302,7 +2489,7 @@ const SETTINGS = [
       { type: 'buttons', buttons: [{ label: 'Show all buttons', onClick: () => { for (const [k] of TOOLBAR_CONTROLS) state.settings[k] = true; applyToolbarVisibility(); save(); settingsUI.refresh(); } }] },
       {
         type: 'custom', advanced: false,
-        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Quick Hide widgets</div><div class="s-hint">Ctrl+Shift+H (⌘⇧H on Mac) hides every widget and shows them again in the same places. Nothing is deleted.</div></div>'; },
+        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Quick Hide widgets</div><div class="s-hint" data-info="1">Ctrl+Shift+H (⌘⇧H on Mac) hides every widget and shows them again in the same places. Nothing is deleted.</div></div>'; },
       },
     ],
   },
@@ -2320,11 +2507,19 @@ const SETTINGS = [
       },
       {
         type: 'custom', when: () => searchShown(),
-        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Search with</div><div class="s-hint">You can also pick it in the search bar</div></div><select class="s-select" id="engineSelect"></select>'; el.querySelector('select').addEventListener('change', (e) => { state.settings.searchEngine = e.target.value; save(); searchUI.refresh(); settingsUI.refresh(); }); },
-        refresh: () => {
-          const sel = $('#engineSelect');
-          if (!sel.options.length) for (const e of ENGINES) sel.add(new Option(e.name, e.id));
-          sel.value = state.settings.searchEngine || 'google';
+        render: (el) => {
+          el.classList.add('s-select-row');
+          el.innerHTML = '<div class="s-label"><div class="s-title">Search with</div><div class="s-hint">You can also pick it in the search bar</div></div><div class="s-engine-slot" id="engineSelectSlot"></div>';
+        },
+        refresh: (el) => {
+          const slot = el.querySelector('#engineSelectSlot');
+          if (!slot) return;
+          slot.replaceChildren(createGlassSelect({
+            value: state.settings.searchEngine || 'google',
+            ariaLabel: 'Search engine',
+            options: ENGINES.map((e) => ({ value: e.id, label: e.name })),
+            onChange: (v) => { state.settings.searchEngine = v; save(); searchUI.refresh(); settingsUI.refresh(); },
+          }));
         },
       },
       {
@@ -2373,9 +2568,9 @@ const SETTINGS = [
         hint: 'Keeps this page open behind them', onChange: () => renderDock(),
       },
       {
-        type: 'text', key: 'brandfetchId', label: 'Brandfetch client ID', advanced: true,
+        type: 'text', key: 'brandfetchId', label: 'Brandfetch client ID', advanced: true, info: true,
         placeholder: 'Optional',
-        hint: 'Extra icon source. Free ID at developers.brandfetch.com',
+        hint: 'Extra icon source. Free ID at developers.brandfetch.com.',
         onChange: () => {
           for (const a of state.shared?.apps || []) { delete a.bfTriedAt; delete a.bfMissAt; }
           for (const p of state.profiles) for (const a of p.apps || []) { delete a.bfTriedAt; delete a.bfMissAt; }
@@ -2483,11 +2678,11 @@ const SETTINGS = [
       },
       {
         type: 'custom', advanced: true, when: modesOn,
-        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Extra modes</div><div class="s-hint">Up to 5 modes in total, each with its own wallpaper and clock (and separate apps and widgets when Separate setups is on)</div></div><div class="mode-list" id="modeList"></div>'; },
+        render: (el) => { el.innerHTML = '<div class="s-label"><div class="s-title">Modes</div><div class="s-hint" data-info="1">Each mode has its own wallpaper and clock. When Separate setups is on, apps and widgets are also independent per mode.</div></div><div class="mode-list" id="modeList"></div>'; },
         refresh: renderModeList,
       },
       {
-        type: 'toggle', label: 'Separate setups', advanced: true, when: modesOn,
+        type: 'toggle', label: 'Separate setups', advanced: true, when: modesOn, info: true,
         hint: 'When on, each mode keeps its own app bar, widgets, weather and night mode. When off, only wallpapers and clocks differ.',
         get: () => !!state.settings.splitModes,
         set: (v) => {
@@ -2550,16 +2745,23 @@ const SETTINGS = [
         onChange: (v) => { if (v) showUpdate(); else hideUpdate(); },
       },
       {
-        type: 'buttons', label: 'Updates', hint: () => updateHint,
+        type: 'buttons', label: 'Updates', info: true,
+        hint: () => getInstallChannelInfo().explanation,
         buttons: [
-          { label: 'Check now', onClick: (btn) => runUpdateCheck(btn) },
-          { label: 'Refresh releases', onClick: () => loadReleases({ force: true }) },
+          { label: 'Check for updates', onClick: (btn) => runUpdateCheck(btn) },
         ],
       },
       {
         type: 'custom',
         render: (el) => { el.classList.add('rel-row'); el.innerHTML = '<div class="rel-box" id="releasesBox"></div>'; renderReleasesBox(el.querySelector('#releasesBox')); },
         refresh: (el) => { renderReleasesBox(el.querySelector('#releasesBox')); },
+      },
+      {
+        type: 'custom',
+        render: (el) => {
+          el.className = 's-row s-about-credit';
+          el.innerHTML = '<div class="s-label"><div class="s-title">Lumina Tab</div><div class="s-hint">Independently maintained under the MIT License. Built upon BetterTab by Rahul — original notices preserved in LICENSE.</div></div>';
+        },
       },
     ],
   },
@@ -2633,6 +2835,7 @@ function initClockDrag() {
     applyClockX(left);
     applyClockTop(top);
     time.style.translate = '';
+    readWallBrightness(id, true);
     save();
     settingsUI.refresh?.();
   };
@@ -2644,16 +2847,29 @@ initClockDrag();
 /** Settings → Clock → Reset: everything in the section back to how it starts, for this mode.
     Position and fade go back to what the current wallpaper comes with. */
 async function resetClock() {
-  if (!(await uiConfirm({ title: 'Reset the clock?', message: 'Position, size, weight, fade, colour, 24-hour time, date and small clock go back to how they started.', confirmLabel: 'Reset' }))) return;
+  if (!(await uiConfirm({ title: 'Reset the clock?', message: 'Style, position, size, weight, fade, colour, contrast, depth strength, 24-hour time, date and small clock return to this wallpaper’s recommended defaults.', confirmLabel: 'Reset' }))) return;
   const st = state.settings, p = profile();
   const id = wallKey(p);
-  for (const k of ['clockScale', 'clockWeight', 'clockColor', 'clockCustom', 'clockMini', 'clock24']) st[k] = DEFAULT_SETTINGS[k];
+  const meta = getWallpaperMeta(id, currentWallRec?.id === id ? currentWallRec : null);
+  const preset = effectiveWallpaperPreset(meta, null);
+  st.clockStyle = preset.clockStyle || 'auto';
+  st.clockColor = preset.clockColor || 'auto';
+  st.clockCustom = preset.clockCustom || DEFAULT_SETTINGS.clockCustom;
+  st.clockScale = preset.clockScale ?? DEFAULT_SETTINGS.clockScale;
+  st.clockWeight = preset.clockWeight ?? DEFAULT_SETTINGS.clockWeight;
+  st.clockFade = preset.clockFade ?? 0;
+  st.depthStrength = preset.depthStrength ?? 100;
+  st.clockTreatment = preset.clockTreatment || 'auto';
+  st.clockMini = DEFAULT_SETTINGS.clockMini;
+  st.clock24 = DEFAULT_SETTINGS.clock24;
+  st.clockSeconds = DEFAULT_SETTINGS.clockSeconds;
   delete st.showDate;
-  st.clockFade = BUILTINS[id]?.clockFade ?? currentWallRec?.clockFade ?? 0;
-  if (p.wallClocks?.[id]) { delete p.wallClocks[id].top; delete p.wallClocks[id].left; }
+  if (p.wallClocks?.[id]) { delete p.wallClocks[id]; }
   stashClock();
+  contrastCache.invalidateWall(id);
   setClock24(st.clock24); lastMinute = '';
   applyTypeStyle(); applyClockTop();
+  readWallBrightness(id, true);
   save(); widgets.reset(); settingsUI.refresh();
 }
 
@@ -2753,18 +2969,151 @@ function syncAdvanced() {
   }
 }
 
+// Instant undo snapshot for widget preset application (scoped to the exact profile or shared setup).
+let lastPresetUndo = null;
+let undoToastTimer = null;
+
+function showPresetUndoToast(presetName, mode) {
+  document.getElementById('presetUndoToast')?.remove();
+  clearTimeout(undoToastTimer);
+  if (!lastPresetUndo) return;
+  const el = document.createElement('div');
+  el.id = 'presetUndoToast';
+  el.className = 'lum-toast';
+  el.setAttribute('role', 'status');
+  const txt = document.createElement('span');
+  txt.textContent = mode === 'append'
+    ? `Added “${presetName}” widgets`
+    : `Applied “${presetName}” preset`;
+  const undoBtn = document.createElement('button');
+  undoBtn.type = 'button';
+  undoBtn.className = 'btn sm primary';
+  undoBtn.textContent = 'Undo';
+  undoBtn.addEventListener('click', () => {
+    const snap = lastPresetUndo;
+    if (!snap) { el.remove(); return; }
+    const targetSetup = snap.scopeId === 'shared'
+      ? state.shared
+      : state.profiles.find((p) => p.id === snap.scopeId);
+    if (!targetSetup) { el.remove(); return; }
+    const targetSettings = snap.scopeId === 'shared' || snap.scopeId === state.activeProfile
+      ? state.settings
+      : (state.modeSettings?.[snap.scopeId] || null);
+    restoreWidgetsSnapshot(snap, targetSetup, targetSettings);
+    lastPresetUndo = null;
+    clearTimeout(undoToastTimer);
+    el.remove();
+    applyWidgetsShown();
+    save();
+    widgets.reset();
+    settingsUI.refresh();
+  });
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'lum-toast-x';
+  closeBtn.setAttribute('aria-label', 'Dismiss');
+  closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>';
+  closeBtn.addEventListener('click', () => { clearTimeout(undoToastTimer); el.remove(); });
+  el.append(txt, undoBtn, closeBtn);
+  document.body.append(el);
+  requestAnimationFrame(() => el.classList.add('in'));
+  undoToastTimer = setTimeout(() => { el.classList.remove('in'); setTimeout(() => el.remove(), 250); }, 14000);
+}
+
+function promptPresetAction(preset, existingCount, scopeLabel) {
+  ensureDialogStyle();
+  const info = describePreset(preset, WIDGET_TYPES);
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'ui-pop preset-confirm-dialog';
+    d.setAttribute('aria-labelledby', 'pcTitle');
+    const title = document.createElement('h3');
+    title.id = 'pcTitle';
+    title.textContent = existingCount > 0 ? `Apply “${info.name}” preset?` : `Add “${info.name}” preset`;
+    const msg = document.createElement('p');
+    msg.textContent = existingCount > 0
+      ? `You currently have ${existingCount} widget${existingCount === 1 ? '' : 's'} in ${scopeLabel}. Replacing will remove your current widgets (you can undo right after).`
+      : `Adds ${info.total} widget${info.total === 1 ? '' : 's'} to ${scopeLabel}.`;
+
+    const preview = document.createElement('div');
+    preview.className = 'pc-preview';
+    for (const w of info.supported) {
+      const chip = document.createElement('span');
+      chip.className = 'pc-chip';
+      chip.textContent = `${w.name} (${w.size})`;
+      preview.append(chip);
+    }
+    if (info.skipped.length) {
+      const warn = document.createElement('div');
+      warn.className = 'pc-warn';
+      warn.textContent = `Unavailable widgets skipped: ${info.skipped.join(', ')}`;
+      preview.append(warn);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'ui-actions pc-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'ui-cancel';
+    cancel.textContent = 'Cancel';
+    const finish = (v) => { result = v; d.close(); };
+    let result = 'cancel';
+    cancel.addEventListener('click', () => finish('cancel'));
+    actions.append(cancel);
+
+    if (existingCount > 0) {
+      const appendBtn = document.createElement('button');
+      appendBtn.type = 'button';
+      appendBtn.className = 'ui-append';
+      appendBtn.textContent = 'Add to current';
+      appendBtn.addEventListener('click', () => finish('append'));
+      const replaceBtn = document.createElement('button');
+      replaceBtn.type = 'button';
+      replaceBtn.className = 'ui-ok danger';
+      replaceBtn.textContent = 'Replace current';
+      replaceBtn.addEventListener('click', () => finish('replace'));
+      actions.append(appendBtn, replaceBtn);
+    } else {
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'ui-ok';
+      okBtn.textContent = 'Apply preset';
+      okBtn.addEventListener('click', () => finish('replace'));
+      actions.append(okBtn);
+    }
+
+    d.addEventListener('click', (e) => { if (e.target === d) finish('cancel'); });
+    d.addEventListener('close', () => { d.remove(); resolve(result); });
+    d.append(title, msg, preview, actions);
+    document.body.append(d);
+    d.showModal();
+    cancel.focus(); // Safe default: never accidentally destroy widgets on Enter
+  });
+}
+
 async function applyWidgetPreset(preset) {
+  const targetSetup = setup();
+  const scopeId = state.settings.splitModes ? profile().id : 'shared';
+  const scopeLabel = scopeId === 'shared' ? 'your shared widget setup' : `${profile().name} mode`;
+  const existingCount = Array.isArray(targetSetup.widgets) ? targetSetup.widgets.length : 0;
+
+  const choice = await promptPresetAction(preset, existingCount, scopeLabel);
+  if (choice === 'cancel') return;
+
+  lastPresetUndo = snapshotWidgets(targetSetup, state.settings, scopeId);
   try {
     const res = applyPreset(preset, {
-      setupObj: setup(),
+      setupObj: targetSetup,
       settingsObj: state.settings,
       widgetTypes: WIDGET_TYPES,
       gridMetrics: { ...widgets.getGridMetrics(), innerWidth, innerHeight },
+      mode: choice,
     });
     applyWidgetsShown();
     save();
     widgets.reset();
     settingsUI.refresh();
+    showPresetUndoToast(preset.name, choice);
     if (res.skipped.length) {
       uiAlert({
         title: 'Preset applied with adjustments',
@@ -2772,6 +3121,7 @@ async function applyWidgetPreset(preset) {
       });
     }
   } catch (err) {
+    lastPresetUndo = null;
     uiAlert({ title: 'Could not apply preset', message: err?.message || 'Invalid widget preset.' });
   }
 }
@@ -2798,96 +3148,131 @@ async function saveCurrentPreset() {
 function renderPresetBox(box) {
   if (!box) return;
   box.innerHTML = '';
-  const head = document.createElement('div');
-  head.className = 'preset-head';
-  const titleWrap = document.createElement('div');
-  titleWrap.className = 's-label';
-  const scope = (modesOn() && state.settings.splitModes) ? `Applies to ${profile().name} mode` : 'Applies to your shared widget setup';
-  titleWrap.innerHTML = `<div class="s-title">Widget presets</div><div class="s-hint">${scope}</div>`;
+
+  const activeWidgets = Array.isArray(setup().widgets) ? setup().widgets : [];
+  const scopeLabel = (modesOn() && state.settings.splitModes) ? `${profile().name} mode` : 'Shared setup';
+
+  // Active widgets overview bar
+  const summary = document.createElement('div');
+  summary.className = 'preset-summary';
+  const sumText = document.createElement('div');
+  sumText.className = 'preset-summary-text';
+  const sumTitle = document.createElement('div');
+  sumTitle.className = 's-title';
+  sumTitle.textContent = `${activeWidgets.length} active widget${activeWidgets.length === 1 ? '' : 's'}`;
+  const sumMeta = document.createElement('div');
+  sumMeta.className = 's-hint';
+  sumMeta.textContent = scopeLabel;
+  sumText.append(sumTitle, sumMeta);
+  const sumActions = document.createElement('div');
+  sumActions.className = 'preset-summary-actions';
+  const addWBtn = document.createElement('button');
+  addWBtn.type = 'button';
+  addWBtn.className = 'btn sm ghost';
+  addWBtn.textContent = '+ Add widget';
+  addWBtn.addEventListener('click', () => { closeSettings(); openAddSheet('widgets'); });
   const saveBtn = document.createElement('button');
   saveBtn.type = 'button';
   saveBtn.className = 'btn sm primary';
   saveBtn.textContent = 'Save current';
+  saveBtn.disabled = activeWidgets.length === 0;
+  if (activeWidgets.length === 0) saveBtn.title = 'Add at least one widget to save a preset';
   saveBtn.addEventListener('click', () => saveCurrentPreset());
-  head.append(titleWrap, saveBtn);
-  box.append(head);
+  sumActions.append(addWBtn, saveBtn);
+  summary.append(sumText, sumActions);
+  box.append(summary);
 
-  const list = document.createElement('div');
-  list.className = 'preset-list';
-  const all = [...BUILTIN_PRESETS, ...(state.presets || [])];
-  for (const p of all) {
-    const row = document.createElement('div');
-    row.className = 'preset-item';
-    const info = document.createElement('div');
-    info.className = 'preset-info';
-    const top = document.createElement('div');
-    top.className = 'preset-name-row';
-    const nameEl = document.createElement('span');
-    nameEl.className = 'preset-name';
-    nameEl.textContent = p.name;
-    const badge = document.createElement('span');
-    badge.className = `preset-badge ${p.builtIn ? 'is-builtin' : 'is-custom'}`;
-    badge.textContent = p.builtIn ? 'Built-in' : 'Custom';
-    top.append(nameEl, badge);
-    const meta = document.createElement('div');
-    meta.className = 'preset-meta';
-    meta.textContent = p.description || `${(p.widgets || []).length} widget${(p.widgets || []).length === 1 ? '' : 's'}`;
-    info.append(top, meta);
+  const renderGroup = (heading, items, emptyText = '') => {
+    const group = document.createElement('div');
+    group.className = 'preset-group';
+    const lbl = document.createElement('div');
+    lbl.className = 'preset-group-label';
+    lbl.textContent = heading;
+    group.append(lbl);
+    if (!items.length) {
+      if (emptyText) {
+        const empty = document.createElement('div');
+        empty.className = 'preset-empty';
+        empty.textContent = emptyText;
+        group.append(empty);
+      }
+      box.append(group);
+      return;
+    }
+    const list = document.createElement('div');
+    list.className = 'preset-list';
+    for (const p of items) {
+      const row = document.createElement('div');
+      row.className = 'preset-item';
+      const info = document.createElement('div');
+      info.className = 'preset-info';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'preset-name';
+      nameEl.textContent = p.name;
+      const meta = document.createElement('div');
+      meta.className = 'preset-meta';
+      meta.textContent = p.description || `${(p.widgets || []).length} widget${(p.widgets || []).length === 1 ? '' : 's'}`;
+      info.append(nameEl, meta);
 
-    const actions = document.createElement('div');
-    actions.className = 'preset-actions';
-    const applyBtn = document.createElement('button');
-    applyBtn.type = 'button';
-    applyBtn.className = 'btn sm ghost';
-    applyBtn.textContent = 'Apply';
-    applyBtn.addEventListener('click', () => applyWidgetPreset(p));
-    actions.append(applyBtn);
+      const actions = document.createElement('div');
+      actions.className = 'preset-actions';
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'btn sm ghost';
+      applyBtn.textContent = 'Apply';
+      applyBtn.addEventListener('click', () => applyWidgetPreset(p));
+      actions.append(applyBtn);
 
-    if (!p.builtIn) {
-      const renBtn = document.createElement('button');
-      renBtn.type = 'button';
-      renBtn.className = 'btn sm ghost';
-      renBtn.textContent = 'Rename';
-      renBtn.addEventListener('click', async () => {
-        const next = await uiPrompt({
-          title: 'Rename preset',
-          value: p.name,
-          placeholder: 'Preset name',
-          confirmLabel: 'Rename',
+      if (!p.builtIn) {
+        const renBtn = document.createElement('button');
+        renBtn.type = 'button';
+        renBtn.className = 'btn sm ghost';
+        renBtn.textContent = 'Rename';
+        renBtn.addEventListener('click', async () => {
+          const next = await uiPrompt({
+            title: 'Rename preset',
+            value: p.name,
+            placeholder: 'Preset name',
+            confirmLabel: 'Rename',
+          });
+          if (!next || !next.trim()) return;
+          try {
+            renameCustomPreset(state.presets, p.id, next);
+            save();
+            settingsUI.refresh();
+            if (addSheet.open) renderWidgetCards();
+          } catch (err) {
+            uiAlert({ title: 'Could not rename preset', message: err?.message || 'Invalid name.' });
+          }
         });
-        if (!next || !next.trim()) return;
-        try {
-          renameCustomPreset(state.presets, p.id, next);
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn sm danger-ghost';
+        delBtn.textContent = 'Delete';
+        delBtn.addEventListener('click', async () => {
+          const ok = await uiConfirm({
+            title: `Delete “${p.name}”?`,
+            message: 'This removes the saved preset. Widgets currently on your page stay untouched.',
+            confirmLabel: 'Delete preset',
+            danger: true,
+          });
+          if (!ok) return;
+          state.presets = deleteCustomPreset(state.presets, p.id);
           save();
           settingsUI.refresh();
           if (addSheet.open) renderWidgetCards();
-        } catch (err) {
-          uiAlert({ title: 'Could not rename preset', message: err?.message || 'Invalid name.' });
-        }
-      });
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'btn sm danger-ghost';
-      delBtn.textContent = 'Delete';
-      delBtn.addEventListener('click', async () => {
-        const ok = await uiConfirm({
-          title: `Delete “${p.name}”?`,
-          message: 'This removes the saved preset. Widgets currently on your page stay untouched.',
-          confirmLabel: 'Delete preset',
-          danger: true,
         });
-        if (!ok) return;
-        state.presets = deleteCustomPreset(state.presets, p.id);
-        save();
-        settingsUI.refresh();
-        if (addSheet.open) renderWidgetCards();
-      });
-      actions.append(renBtn, delBtn);
+        actions.append(renBtn, delBtn);
+      }
+      row.append(info, actions);
+      list.append(row);
     }
-    row.append(info, actions);
-    list.append(row);
-  }
-  box.append(list);
+    group.append(list);
+    box.append(group);
+  };
+
+  renderGroup('Built-in presets', BUILTIN_PRESETS);
+  renderGroup('Saved presets', state.presets || [], 'No saved presets yet. Arrange your widgets and click “Save current”.');
 }
 $('#minimalMode').addEventListener('change', () => {
   state.settings.minimalMode = $('#minimalMode').checked;
@@ -2987,9 +3372,7 @@ function renderModeList() {
   }
   const add = document.createElement('button');
   add.type = 'button'; add.className = 'btn sm ghost';
-  const full = state.profiles.length >= MAX_MODES;
-  add.textContent = full ? 'You have 5 modes' : 'Add a mode';
-  add.disabled = full;
+  add.textContent = 'Add a mode';
   add.addEventListener('click', () => {
     const id = 'm_' + uid();
     const n = state.profiles.length + 1;
@@ -3014,336 +3397,8 @@ function renderModeList() {
 // Built-in wallpapers. fg: a cut-out picture drawn over the clock; mask: the same photo again,
 // cut to the mask's shape (white = in front of the clock).
 // Lumina Tab v1.1.0 original default collection ("Lumina Horizon"):
-const LUMINA_BUILTINS = {
-  'lumina-cerro': {
-    name: 'Cerro Torre',
-    description: 'Granite spires beneath crisp alpine skies',
-    bg: 'assets/lumina-cerro.jpg',
-    fg: 'assets/lumina-cerro-fg.webp',
-    thumb: 'assets/lumina-cerro-thumb.jpg',
-    clockTop: 15,
-    clockFade: 10,
-  },
-  'lumina-solstice': {
-    name: 'Desert Solstice',
-    description: 'Twilight rock cairns framed by a warm coral sun',
-    bg: 'assets/lumina-solstice.jpg',
-    fg: 'assets/lumina-solstice-fg.webp',
-    thumb: 'assets/lumina-solstice-thumb.jpg',
-    clockTop: 16,
-    clockFade: 0,
-  },
-  'lumina-lofoten': {
-    name: 'Lofoten Fjord',
-    description: 'Layered Nordic ridges under sunlit slate clouds',
-    bg: 'assets/lumina-lofoten.jpg',
-    fg: 'assets/lumina-lofoten-fg.webp',
-    thumb: 'assets/lumina-lofoten-thumb.jpg',
-    clockTop: 14,
-    clockFade: 10,
-  },
-  'lumina-alpine-night': {
-    name: 'Alpine Night',
-    description: 'Milky Way stars mirrored across still alpine water',
-    bg: 'assets/lumina-alpine-night.jpg',
-    fg: 'assets/lumina-alpine-night-fg.webp',
-    thumb: 'assets/lumina-alpine-night-thumb.jpg',
-    clockTop: 11,
-    clockFade: 10,
-  },
-  'lumina-alps': {
-    name: 'Cloudline Alps',
-    description: 'Snow-capped peaks rising above golden clouds',
-    bg: 'assets/lumina-alps.jpg',
-    fg: 'assets/lumina-alps-fg.webp',
-    thumb: 'assets/lumina-alps-thumb.jpg',
-    clockTop: 10,
-    clockFade: 0,
-  },
-  'lumina-kawah-ijen': {
-    name: 'Kawah Ijen',
-    description: 'Turquoise volcanic crater lake at sunrise',
-    bg: 'assets/lumina-kawah-ijen.jpg',
-    fg: null,
-    thumb: 'assets/lumina-kawah-ijen-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'lumina-stac-arch': {
-    name: 'Stac a’ Phris Arch',
-    description: 'Dramatic sea arch carved along the Scottish coast',
-    bg: 'assets/lumina-stac-arch.jpg',
-    fg: null,
-    thumb: 'assets/lumina-stac-arch-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-};
-// Legacy scenes kept for backward compatibility with existing setups & backups.
-const LEGACY_BUILTINS = {
-  'lumina-tatra': { name: 'Tatra Dusk', bg: 'assets/lumina-tatra.jpg', fg: 'assets/lumina-tatra-fg.webp', thumb: 'assets/lumina-tatra-thumb.jpg', clockTop: 3.5, clockFade: 0, legacy: true },
-  builtin: { name: 'Mountains', bg: 'assets/wallpaper.jpg', fg: 'assets/wallpaper-fg.webp', thumb: 'assets/wallpaper-thumb.jpg', legacy: true },
-  dusk: { name: 'Dusk', bg: 'assets/wallpaper-dusk.jpg', fg: 'assets/wallpaper-dusk-fg.webp', thumb: 'assets/wallpaper-dusk-thumb.jpg', clockTop: 20, clockFade: 30, legacy: true },
-  glen: { name: 'Glen', bg: 'assets/wallpaper-glen.jpg', fg: 'assets/wallpaper-glen-fg.webp', thumb: 'assets/wallpaper-glen-thumb.jpg', clockTop: 13.5, clockFade: 20, legacy: true },
-  mist: { name: 'Mist', bg: 'assets/wallpaper-mist.jpg', fg: 'assets/wallpaper-mist-fg.webp', thumb: 'assets/wallpaper-mist-thumb.jpg', clockTop: 10, clockFade: 20, legacy: true },
-};
-// Verified 4K Work Collection wallpapers (attributions in assets/wallpapers/work/ATTRIBUTIONS.md).
-const WORK_BUILTINS = {
-  'work-desk-minimal': {
-    name: 'Minimal Desk',
-    description: 'Clean laptop workspace for focused work',
-    bg: 'assets/wallpapers/work/work-desk-minimal.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-desk-minimal-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-munich-office': {
-    name: 'Munich Glass Office',
-    description: 'Modern architectural office facade in Theresienhöhe',
-    bg: 'assets/wallpapers/work/work-munich-office.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-munich-office-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-rio-concrete': {
-    name: 'Rio Modernist Concrete',
-    description: 'Clean geometric concrete skyline in soft light',
-    bg: 'assets/wallpapers/work/work-rio-concrete.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-rio-concrete-thumb.jpg',
-    clockTop: 12,
-    clockFade: 0,
-  },
-  'work-arabella-facade': {
-    name: 'Arabella Tower',
-    description: 'Rhythmic modernist tower facade in Munich',
-    bg: 'assets/wallpapers/work/work-arabella-facade.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-arabella-facade-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-hermes-ginza': {
-    name: 'Glass Lantern Ginza',
-    description: 'Illuminated glass-block architecture in Tokyo',
-    bg: 'assets/wallpapers/work/work-hermes-ginza.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-hermes-ginza-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-leipzig-concrete': {
-    name: 'Board-Formed Concrete',
-    description: 'Minimal architectural concrete texture',
-    bg: 'assets/wallpapers/work/work-leipzig-concrete.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-leipzig-concrete-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-vasconcelos': {
-    name: 'Vasconcelos Atrium',
-    description: 'Iconic steel-and-glass library architecture in Mexico City',
-    bg: 'assets/wallpapers/work/work-vasconcelos.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-vasconcelos-thumb.jpg',
-    clockTop: 12,
-    clockFade: 0,
-  },
-  'work-study-room': {
-    name: 'Classic Study Room',
-    description: 'Warm wood-lined study desk and library interior',
-    bg: 'assets/wallpapers/work/work-study-room.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-study-room-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-amantaka-lib': {
-    name: 'Calm Reading Room',
-    description: 'Minimal sunlit reading room and architectural interior',
-    bg: 'assets/wallpapers/work/work-amantaka-lib.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-amantaka-lib-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'work-copenhagen-arch': {
-    name: 'Nordic Courtyard',
-    description: 'Minimal Scandinavian architectural facade in daylight',
-    bg: 'assets/wallpapers/work/work-copenhagen-arch.jpg',
-    fg: null,
-    thumb: 'assets/wallpapers/work/work-copenhagen-arch-thumb.jpg',
-    clockTop: 12,
-    clockFade: 0,
-  },
-};
-// Optimized Gaming Collection live video wallpapers (1080p 30fps H.264; originals untouched in ..\assets\Wallpapers\Gaming\).
-const GAMING_BUILTINS = {
-  'gaming-crown-shadow': {
-    name: 'Crown of Shadow',
-    description: 'Dark atmospheric 3D live loop',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-crown-shadow.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-crown-shadow-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-white-silk-samurai': {
-    name: 'White Silk Samurai',
-    description: 'Flowing samurai silhouette live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-white-silk-samurai.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-white-silk-samurai-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-heart-eye': {
-    name: 'Crimson Gaze',
-    description: 'Stylized anime live wallpaper loop',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-heart-eye.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-heart-eye-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-starry-firefly': {
-    name: 'Firefly Starry Night',
-    description: 'Warm glowing fireflies beneath a starry sky',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-starry-firefly.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-starry-firefly-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-samurai-flowers': {
-    name: 'Samurai in Flowers',
-    description: 'Wind-swept blossoms and samurai live loop',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-samurai-flowers.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-samurai-flowers-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-phantom-blade': {
-    name: 'Phantom Blade',
-    description: 'Moody warrior live wallpaper loop',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-phantom-blade.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-phantom-blade-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-minecraft-summer': {
-    name: 'Japanese Summer',
-    description: 'Peaceful voxel summer scenery live loop',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-minecraft-summer.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-minecraft-summer-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-gamma-rage': {
-    name: 'Gamma Rage',
-    description: 'Gamma energy silhouette live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-gamma-rage.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-gamma-rage-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-crimson-stare': {
-    name: 'Crimson Stare',
-    description: 'Crimson energy web-hero live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-crimson-stare.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-crimson-stare-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-king-curses': {
-    name: 'King of Curses',
-    description: 'Dark crimson sorcerer live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-king-curses.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-king-curses-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-cursed-halo': {
-    name: 'Cursed Halo',
-    description: 'Rotating ink halo & flame live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-cursed-halo.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-cursed-halo-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-crimson-sorcerer': {
-    name: 'Crimson Sorcerer',
-    description: 'Floating embers sorcerer live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-crimson-sorcerer.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-crimson-sorcerer-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-katana-ink': {
-    name: 'Katana Ink',
-    description: 'Sumi-e ink & katana live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-katana-ink.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-katana-ink-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-denim-katana': {
-    name: 'Denim Katana',
-    description: 'Moonlit 3D katana live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-denim-katana.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-denim-katana-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-web-of-light': {
-    name: 'Web of Light',
-    description: 'Blue web of light live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-web-of-light.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-web-of-light-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-  'gaming-bushido-red-sun': {
-    name: 'Bushido Red Sun',
-    description: 'Red sun samurai live wallpaper',
-    kind: 'video',
-    bg: 'assets/wallpapers/gaming/gaming-bushido-red-sun.mp4',
-    fg: null,
-    thumb: 'assets/wallpapers/gaming/gaming-bushido-red-sun-thumb.jpg',
-    clockTop: 14,
-    clockFade: 0,
-  },
-};
-const BUILTINS = { ...LUMINA_BUILTINS, ...WORK_BUILTINS, ...GAMING_BUILTINS, ...LEGACY_BUILTINS };
+// Built-in wallpaper definitions, capabilities, and reviewed presets live in js/wallpaper-catalog.js.
+const LEGACY_BUILTINS = CATALOG_LEGACY_BUILTINS;
 const DEFAULT_CLOCK_TOP = 14; // vh
 let currentWallRec = null;    // the saved record of the wallpaper on screen (null = built-in)
 
@@ -3382,7 +3437,11 @@ function applyClockX(v = currentClockX()) {
 function applyClockTop(v = currentClockTop()) {
   const root = document.documentElement.style;
   applyClockX();
-  const iw = wallBg.naturalWidth, ih = wallBg.naturalHeight, W = innerWidth, H = innerHeight;
+  // Use the active media element's natural dimensions (fixes video wallpapers reading a stale hidden <img>).
+  const media = shownWallKind === 'video' ? wallVideo : wallBg;
+  const iw = shownWallKind === 'video' ? (media?.videoWidth || 0) : (media?.naturalWidth || 0);
+  const ih = shownWallKind === 'video' ? (media?.videoHeight || 0) : (media?.naturalHeight || 0);
+  const W = innerWidth, H = innerHeight;
   if (!iw || !ih) { root.setProperty('--clock-top', v + 'vh'); root.removeProperty('--wall-h'); return; }
   const dh = ih * Math.max(W / iw, H / ih);   // the picture's height on screen (object-fit: cover)
   const fy = parseFloat(document.documentElement.style.getPropertyValue('--wall-pos').split(' ')[1]) / 100;
@@ -3393,11 +3452,16 @@ function applyClockTop(v = currentClockTop()) {
 addEventListener('resize', () => applyClockTop());
 const FALLBACK_WALL_ID = 'lumina-alpine-night';
 const wallBg = $('#wallBg'), wallFg = $('#wallFg'), wallVideo = $('#wallVideo'), wallHtml = $('#wallHtml');
-function currentWallpaperHasDepth() {
+const contrastCache = new ContrastCache(64);
+let lastAutoContrast = { tone: 'white', treatment: 'none', contrast: 12 };
+
+function currentWallpaperMeta() {
   const id = profile()?.wallpaper || FALLBACK_WALL_ID;
-  const b = BUILTINS[id];
-  if (b) return !!(b.fg || b.mask);
-  return !!(currentWallRec?.fg || currentWallRec?.mask);
+  const rec = currentWallRec && currentWallRec.id === id ? currentWallRec : null;
+  return getWallpaperMeta(id, rec);
+}
+function currentWallpaperHasDepth() {
+  return !!currentWallpaperMeta().capabilities.hasDepth;
 }
 let shownWall = null;
 let shownWallKind = 'photo';
@@ -3572,40 +3636,47 @@ const idleWork = (fn) => (typeof requestIdleCallback === 'function'
   ? requestIdleCallback(fn, { timeout: 200 })
   : setTimeout(fn, 32));
 
-// Text that sits right on the wallpaper (date, clock, "Keep watching") turns dark when the
-// picture behind it is light, so it stays readable on a white or pale wallpaper.
-function readWallBrightness(id = shownWall) {
+// Text that sits right on the wallpaper (date, clock, "Keep watching") adapts using region-aware
+// luminance & variance analysis behind the actual clock position and size (cached, never per-frame).
+function readWallBrightness(id = shownWall, force = false) {
   try {
-    const cached = id ? wallCache.get(id) : null;
-    if (cached && cached.lightTop !== undefined) {
-      document.body.classList.toggle('wall-light-top', cached.lightTop);
-      document.body.classList.toggle('wall-light-bottom', cached.lightBottom);
+    if (!id) return;
+    if (shownWallKind === 'html') {
+      lastAutoContrast = { tone: 'white', treatment: 'soft', contrast: 8 };
+      document.body.classList.toggle('wall-light-top', false);
+      document.body.classList.toggle('wall-light-bottom', false);
       applyClockColor();
       return;
     }
-    const W = 96, H = Math.max(24, Math.round(96 * innerHeight / innerWidth));
-    const c = document.createElement('canvas');
-    c.width = W; c.height = H;
-    const g = c.getContext('2d', { willReadFrequently: true });
-    // Same crop as the page: cover, centred at 50% 42%.
-    const iw = wallBg.naturalWidth, ih = wallBg.naturalHeight;
-    if (!iw || !ih) return;
-    const k = Math.max(W / iw, H / ih), dw = iw * k, dh = ih * k;
-    g.drawImage(wallBg, (W - dw) * 0.5, (H - dh) * 0.42, dw, dh);
-    if (!wallFg.classList.contains('none') && wallFg.naturalWidth) g.drawImage(wallFg, (W - dw) * 0.5, (H - dh) * 0.42, dw, dh);
-    const band = (y0, y1, x0 = 0.2, x1 = 0.8) => {
-      const d = g.getImageData(Math.round(W * x0), Math.round(H * y0), Math.max(1, Math.round(W * (x1 - x0))), Math.max(1, Math.round(H * (y1 - y0)))).data;
-      let sum = 0;
-      for (let i = 0; i < d.length; i += 4) sum += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
-      return sum / (d.length / 4);
-    };
-    const lightTop = band(0.05, 0.55) > 0.68;
-    const lightBottom = band(0.62, 0.86) > 0.68;
-    if (cached) { cached.lightTop = lightTop; cached.lightBottom = lightBottom; }
-    document.body.classList.toggle('wall-light-top', lightTop);   // date and clock
-    document.body.classList.toggle('wall-light-bottom', lightBottom); // Keep watching label
+    const media = shownWallKind === 'video' ? wallVideo : wallBg;
+    const pos = document.documentElement.style.getPropertyValue('--wall-pos').split(' ');
+    const posX = parseFloat(pos[0]) || 50;
+    const posY = parseFloat(pos[1]) || 42;
+    const zoom = (parseFloat(document.documentElement.style.getPropertyValue('--wall-zoom')) || 1) * 100;
+    const top = currentClockTop();
+    const left = currentClockX();
+    const scale = state.settings.clockScale ?? 100;
+    const cacheKey = contrastCacheKey(id, { top, left, scale, posX, posY, zoom });
+
+    let result = !force ? contrastCache.get(cacheKey) : null;
+    if (!result) {
+      const band = estimateClockBand({ topPct: top, leftVw: left, scalePct: scale });
+      const fgEl = shownWallKind === 'photo' && !wallFg.classList.contains('none') && !document.body.classList.contains('clock-normal')
+        ? wallFg
+        : null;
+      result = sampleMediaContrast(media, {
+        posX, posY, zoom, fgEl, band, viewW: innerWidth, viewH: innerHeight,
+      });
+      if (!result) return;
+      contrastCache.set(cacheKey, result);
+    }
+    lastAutoContrast = result.clock;
+    if (wallPalette.length) lastAdaptiveTheme = deriveAdaptiveClockColor(wallPalette, lastAutoContrast);
+    const lightTop = result.clock.tone === 'dark';
+    document.body.classList.toggle('wall-light-top', lightTop);
+    document.body.classList.toggle('wall-light-bottom', !!result.lightBottom);
     applyClockColor();
-  } catch { /* a picture we can't read: keep the usual white text */ }
+  } catch { /* unreadable media (e.g. tainted frame): keep safe default white text */ }
 }
 // Five colours taken from the wallpaper, for the clock's colour choices.
 // Picked by how much of the picture they cover (more vivid counts more), kept apart from each
@@ -3616,65 +3687,121 @@ function readWallPalette(id = shownWall) {
   if (cached?.palette) {
     wallPalette = cached.palette;
   } else {
-    wallPalette = pictureColors(wallBg);
+    const src = shownWallKind === 'video' ? wallVideo : wallBg;
+    wallPalette = pictureColors(src);
     if (cached) cached.palette = wallPalette;
   }
+  // Derive iPhone Lock Screen–inspired harmonious adaptive gradient from the wallpaper palette & clock region contrast.
+  lastAdaptiveTheme = deriveAdaptiveClockColor(wallPalette, lastAutoContrast);
   applyClockColor();
   if (sdlg.open) settingsUI.refresh();
 }
 
-/** The clock's colour: Default (the usual soft white), Dark, a wallpaper colour, or your own. */
+/** The clock's fill for a chosen swatch or custom color (null for auto/light/dark). */
 function clockFill() {
-  return clockFillFor(state.settings.clockColor || 'default', wallPalette, state.settings.clockCustom);
+  const c = state.settings.clockColor || 'auto';
+  return clockFillFor(c === 'auto' ? 'default' : c, wallPalette, state.settings.clockCustom);
 }
-/** The colour actually showing: 'white', 'dark', or a colour choice ('w0'–'w4', 'custom').
-    Default follows the wallpaper (dark on a light one). The small clock is only ever white or dark. */
+/** The effective tone showing: 'white', 'dark', or a colour choice ('w0'–'w4', 'custom').
+    'auto' / legacy 'default' follows region-aware contrast analysis behind the clock. */
 function clockTone() {
-  const c = state.settings.clockColor || 'default';
-  const lightWall = document.body.classList.contains('wall-light-top');
+  const c = state.settings.clockColor || 'auto';
+  const autoTone = document.body.classList.contains('wall-light-top') ? 'dark' : 'white';
   if (c === 'white' || c === 'dark') return c;
-  if (c === 'default' || state.settings.clockMini) return lightWall ? 'dark' : 'white';
+  if (c === 'auto' || c === 'default' || state.settings.clockMini) return autoTone;
   return c;
 }
+function effectiveClockTreatment() {
+  const pref = state.settings.clockTreatment || 'auto';
+  if (pref !== 'auto') return pref;
+  const meta = currentWallpaperMeta();
+  if (meta?.preset?.clockTreatment && meta.preset.clockTreatment !== 'auto') {
+    // Allow measured strong complexity to elevate 'soft'/'none' for readability, never downgrade.
+    if (lastAutoContrast?.treatment === 'strong') return 'strong';
+    return meta.preset.clockTreatment;
+  }
+  return lastAutoContrast?.treatment || 'soft';
+}
+let lastAdaptiveTheme = null;
 function applyClockColor() {
+  const c = state.settings.clockColor || 'auto';
+  const isAuto = (c === 'auto' || c === 'default') && !state.settings.clockMini;
   const tone = clockTone();
-  const fill = tone === 'white' || tone === 'dark' ? null : clockFill();
-  document.body.classList.toggle('clock-tint', !!fill);
-  document.body.classList.toggle('clock-dark', tone === 'dark'); // clock, date and weather
-  if (fill) document.documentElement.style.setProperty('--clock-fill', fill);
+  const root = document.documentElement.style;
+
+  if (isAuto && lastAdaptiveTheme && !lastAdaptiveTheme.monochrome) {
+    document.body.classList.add('clock-adaptive');
+    document.body.classList.remove('clock-tint');
+    document.body.classList.toggle('clock-dark', lastAdaptiveTheme.polarity === 'dark');
+    root.setProperty('--clock-ad-top', lastAdaptiveTheme.topColor);
+    root.setProperty('--clock-ad-mid', lastAdaptiveTheme.midColor);
+    root.setProperty('--clock-ad-bot', lastAdaptiveTheme.bottomColor);
+    root.setProperty('--clock-ad-glow', lastAdaptiveTheme.glowColor);
+    root.setProperty('--clock-ad-date', lastAdaptiveTheme.dateColor);
+  } else {
+    document.body.classList.remove('clock-adaptive');
+    const fill = tone === 'white' || tone === 'dark' ? null : clockFill();
+    document.body.classList.toggle('clock-tint', !!fill);
+    document.body.classList.toggle('clock-dark', tone === 'dark'); // clock, date and weather
+    if (fill) root.setProperty('--clock-fill', fill);
+  }
+  document.body.dataset.clockTreatment = effectiveClockTreatment();
   const fade = (state.settings.clockFade ?? 0) / 100;
   document.body.classList.toggle('clock-fade-off', !fade);
-  document.documentElement.style.setProperty('--clock-fade', fade);
+  root.setProperty('--clock-fade', fade);
 }
 
 function renderClockColors(el) {
   const st = state.settings;
+  const mini = !!st.clockMini;
+  const rawChoice = !st.clockColor || st.clockColor === 'default' ? 'auto' : st.clockColor;
+  const adaptiveSw = lastAdaptiveTheme && !lastAdaptiveTheme.monochrome
+    ? `linear-gradient(to bottom, ${lastAdaptiveTheme.topColor}, ${lastAdaptiveTheme.bottomColor})`
+    : 'linear-gradient(135deg, #f4f8f9 50%, #181e22 50%)';
+  const autoLabel = lastAdaptiveTheme && !lastAdaptiveTheme.monochrome
+    ? 'Auto (Adaptive)'
+    : (document.body.classList.contains('wall-light-top') ? 'Auto (Dark)' : 'Auto (Light)');
   const opts = [
-    ...BASE_SWATCHES,
+    { id: 'auto', label: `${autoLabel} — harmonious colour adapted to your wallpaper`, bg: adaptiveSw, auto: true },
+    ...BASE_SWATCHES.map((o) => ({ ...o, label: o.id === 'white' ? 'Light' : 'Dark' })),
     ...wallPalette.map((c, i) => ({ id: 'w' + i, label: `From the wallpaper (${c})`, bg: swatchBg(c) })),
   ];
-  const mini = !!st.clockMini;
-  el.innerHTML = `<div class="s-label"><div class="s-title">Colour</div><div class="s-hint">${mini ? 'White or dark in the top bar' : 'Five picked from your wallpaper, or choose your own'}</div></div><div class="cc-row" role="radiogroup" aria-label="Clock colour"></div>`;
+  const modeText = rawChoice === 'auto'
+    ? autoLabel
+    : rawChoice === 'white'
+      ? 'Light'
+      : rawChoice === 'dark'
+        ? 'Dark'
+        : rawChoice === 'custom'
+          ? 'Custom'
+          : 'Wallpaper swatch';
+  el.innerHTML = `<div class="s-label"><div class="s-title">Colour · <span class="cc-mode-tag"></span></div><div class="s-hint">${mini ? 'Auto, Light or Dark in the top bar' : 'Auto adapts to the scene behind the clock; manual choices always override'}</div></div><div class="cc-row" role="radiogroup" aria-label="Clock colour"></div>`;
+  el.querySelector('.cc-mode-tag').textContent = modeText;
   const row = el.querySelector('.cc-row');
-  // The swatch that's showing is the one ticked, so a clock that turned dark on a light wallpaper shows Dark.
-  const mark = () => { const t = clockTone(); row.querySelectorAll('.cc-swatch').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.id === t))); };
+  const mark = () => {
+    const active = !st.clockColor || st.clockColor === 'default' ? 'auto' : st.clockColor;
+    row.querySelectorAll('.cc-swatch').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.id === active)));
+  };
   const pick = (id) => {
-    // White or Dark matching what the wallpaper picks anyway stays automatic, so it keeps following the wallpaper.
-    const auto = document.body.classList.contains('wall-light-top') ? 'dark' : 'white';
-    st.clockColor = (id === 'white' || id === 'dark') && id === auto ? 'default' : id;
-    applyClockColor(); save(); mark();
+    st.clockColor = id;
+    applyClockColor();
+    save();
+    mark();
+    const tag = el.querySelector('.cc-mode-tag');
+    if (tag) {
+      tag.textContent = id === 'auto' ? autoLabel : id === 'white' ? 'Light' : id === 'dark' ? 'Dark' : id === 'custom' ? 'Custom' : 'Wallpaper swatch';
+    }
   };
   for (const o of opts) {
     const b = document.createElement('button');
-    b.type = 'button'; b.className = 'cc-swatch'; b.dataset.id = o.id; b.title = o.label;
+    b.type = 'button'; b.className = 'cc-swatch' + (o.auto ? ' cc-auto' : ''); b.dataset.id = o.id; b.title = o.label;
     b.setAttribute('role', 'radio'); b.setAttribute('aria-label', o.label);
     b.style.background = o.bg;
+    if (o.auto) b.textContent = 'A';
     b.addEventListener('click', () => pick(o.id));
-    // the small clock in the top bar is only white or dark
-    if (mini && o.id !== 'white' && o.id !== 'dark') { b.disabled = true; b.classList.add('off'); }
+    if (mini && !['auto', 'white', 'dark'].includes(o.id)) { b.disabled = true; b.classList.add('off'); }
     row.append(b);
   }
-  // 6th: your own colour
   const lab = document.createElement('label');
   lab.className = 'cc-swatch cc-custom'; lab.dataset.id = 'custom'; lab.title = 'Pick your own colour';
   lab.setAttribute('role', 'radio');
@@ -3915,11 +4042,12 @@ async function applyWallpaper(onShow, { rise = false } = {}) {
   wallFg.classList.toggle('none', !fgSrc || shownWallKind !== 'photo');
   const analyzeWall = () => {
     if (turn !== wallTurn) return;
-    if (shownWallKind === 'photo' || shownWallKind === 'animated') {
+    if (shownWallKind === 'photo' || shownWallKind === 'animated' || shownWallKind === 'video') {
       readWallBrightness(id);
       readWallPalette(id);
     } else {
-      // Dark scrim-friendly defaults for live video / HTML wallpapers unless user picks a color.
+      // Safe scrim-friendly default for sandboxed HTML live wallpapers.
+      lastAutoContrast = { tone: 'white', treatment: 'soft', contrast: 8 };
       document.body.classList.toggle('wall-light-top', false);
       document.body.classList.toggle('wall-light-bottom', false);
       applyClockColor();
@@ -4108,7 +4236,23 @@ async function renderWallGrid() {
       badge.className = 'wi-badge';
       badge.textContent = kindLabel(it.kind);
       b.append(badge);
+    } else if (getWallpaperMeta(it.id, mine.find((x) => x.id === it.id) || null).capabilities.hasDepth) {
+      const badge = document.createElement('span');
+      badge.className = 'wi-badge is-depth';
+      badge.textContent = 'Depth';
+      b.append(badge);
     }
+    const editBtn = document.createElement('span');
+    editBtn.className = 'wi-edit';
+    editBtn.title = `Customize ${it.name}`;
+    editBtn.setAttribute('role', 'button');
+    editBtn.setAttribute('aria-label', `Customize ${it.name}`);
+    editBtn.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M4 20h4l10.5-10.5a2 2 0 0 0-2.8-2.8L5.2 17.2 4 20z"/></svg>';
+    editBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openWallpaperEditor(it.id);
+    });
+    b.append(editBtn);
     if (it.mine) {
       const x = document.createElement('span');
       x.className = 'wi-x'; x.title = 'Delete';
@@ -4254,10 +4398,11 @@ function createGlassSelect({ value, options, ariaLabel = '', disabled = false, o
       menu.append(item);
     });
 
-    const host = sdlg.open ? sdlg : document.body;
+    const host = (weDlg?.open && weDlg.contains(btn)) ? weDlg : (sdlg.open && sdlg.contains(btn) ? sdlg : document.body);
     host.append(menu);
     const r = btn.getBoundingClientRect();
-    const hr = sdlg.open ? sdlg.getBoundingClientRect() : { left: 0, top: 0, width: innerWidth, height: innerHeight };
+    const isModalHost = host === sdlg || host === weDlg;
+    const hr = isModalHost ? host.getBoundingClientRect() : { left: 0, top: 0, width: innerWidth, height: innerHeight };
     menu.style.minWidth = Math.max(r.width, 148) + 'px';
     const mw = menu.offsetWidth;
     const mh = menu.offsetHeight;
@@ -4314,15 +4459,22 @@ async function renderCollectionsPanel() {
   const activeCol = activeColId ? getCollection(cols, activeColId) : null;
   const activeColValid = activeCol ? activeCol.items.filter((id) => colThumbMap.has(id)).length : 0;
   const kickerText = activeCol
-    ? (activeColValid === 0 ? `Collection empty · ${activeCol.name}` : activeColValid === 1 ? `Collection (static) · ${activeCol.name}` : `Active collection · ${activeCol.name}`)
+    ? (activeColValid === 0 ? 'Empty collection' : activeColValid === 1 ? 'Single wallpaper' : 'Active collection')
     : 'Individual wallpaper';
   curMeta.innerHTML = '<div class="wc-kicker"></div><div class="wc-current-name"></div><div class="wc-current-desc"></div>';
   curMeta.querySelector('.wc-kicker').textContent = kickerText;
   curMeta.querySelector('.wc-current-name').textContent = curInfo?.name || 'Alpine Night';
-  curMeta.querySelector('.wc-current-desc').textContent = isLiveKind(curInfo?.kind)
-    ? `${kindLabel(curInfo.kind)} wallpaper`
-    : (curInfo?.description || 'Active on this mode');
-  curCard.append(curImg, curMeta);
+  curMeta.querySelector('.wc-current-desc').textContent = activeCol
+    ? activeCol.name
+    : (isLiveKind(curInfo?.kind)
+        ? `${kindLabel(curInfo.kind)} wallpaper`
+        : (getWallpaperMeta(curId, currentWallRec?.id === curId ? currentWallRec : null).capabilities.hasDepth ? 'Depth Clock ready' : (curInfo?.description || 'Static wallpaper')));
+  const editCurBtn = document.createElement('button');
+  editCurBtn.type = 'button';
+  editCurBtn.className = 'btn ghost sm wc-customize-btn';
+  editCurBtn.textContent = 'Customize';
+  editCurBtn.addEventListener('click', () => openWallpaperEditor(curId));
+  curCard.append(curImg, curMeta, editCurBtn);
   el.append(curCard);
 
   // 2. Your Collections (clean expandable glass cards with preview collages)
@@ -5136,6 +5288,417 @@ async function renderEngineRow() {
   }
 }
 
+/* ============================ unified wallpaper editor ============================ */
+
+const weDlg = $('#wallEditorDialog');
+let weState = null; // { wallId, rec, meta, draft, bgUrl, fgUrl, palette, allItems }
+
+function weCleanupUrls() {
+  if (!weState) return;
+  if (weState.bgUrl?.startsWith('blob:')) URL.revokeObjectURL(weState.bgUrl);
+  if (weState.fgUrl?.startsWith('blob:')) URL.revokeObjectURL(weState.fgUrl);
+  const vid = $('#weVideo');
+  if (vid) {
+    vid.pause();
+    vid.removeAttribute('src');
+    try { vid.load(); } catch { /* ignore */ }
+  }
+}
+
+function weSyncPreview() {
+  if (!weState) return;
+  const stage = $('#weStage');
+  const bgImg = $('#weBgImg');
+  const fgImg = $('#weFgImg');
+  const vid = $('#weVideo');
+  const d = weState.draft;
+  const effStyle = resolveEffectiveClockStyle(d.clockStyle, weState.meta);
+  const hasDepth = weState.meta.capabilities.hasDepth;
+
+  stage.classList.toggle('we-clock-normal', effStyle.style === 'normal');
+  const weAdaptive = d.clockColor === 'auto' && weState.adaptiveTheme && !weState.adaptiveTheme.monochrome;
+  stage.classList.toggle('we-clock-adaptive', !!weAdaptive);
+  stage.classList.toggle('we-clock-dark', weEffectiveTone() === 'dark');
+  stage.classList.toggle('we-clock-tint', !weAdaptive && !!weFill());
+  if (weAdaptive) {
+    stage.style.setProperty('--we-ad-top', weState.adaptiveTheme.topColor);
+    stage.style.setProperty('--we-ad-mid', weState.adaptiveTheme.midColor);
+    stage.style.setProperty('--we-ad-bot', weState.adaptiveTheme.bottomColor);
+    stage.style.setProperty('--we-ad-glow', weState.adaptiveTheme.glowColor);
+    stage.style.setProperty('--we-ad-date', weState.adaptiveTheme.dateColor);
+  }
+  stage.dataset.treatment = d.clockTreatment === 'auto'
+    ? (weEffectiveTone() === 'dark' ? 'soft' : (weState.meta.preset?.clockTreatment || 'soft'))
+    : d.clockTreatment;
+  stage.style.setProperty('--we-top', `${d.clockTop}%`);
+  stage.style.setProperty('--we-left', `${(d.clockLeft / 2.2).toFixed(1)}%`);
+  stage.style.setProperty('--we-scale', String(d.clockScale / 100));
+  stage.style.setProperty('--we-weight', String(d.clockWeight));
+  stage.style.setProperty('--we-fade', String((d.clockFade || 0) / 100));
+  stage.style.setProperty('--we-blur', `${d.wallBlur || 0}px`);
+  stage.style.setProperty('--we-depth-strength', String(effStyle.style === 'depth' ? (d.depthStrength ?? 100) / 100 : 0));
+  const fill = weFill();
+  if (fill) stage.style.setProperty('--we-fill', fill);
+
+  if (weState.meta.kind === 'video') {
+    bgImg.hidden = true;
+    fgImg.hidden = true;
+    vid.hidden = false;
+  } else {
+    vid.hidden = true;
+    bgImg.hidden = false;
+    fgImg.hidden = !(hasDepth && effStyle.style === 'depth' && weState.fgUrl);
+  }
+
+  const now = new Date();
+  let h = now.getHours();
+  if (!state.settings.clock24) h = h % 12 || 12;
+  $('#weClock').textContent = `${state.settings.clock24 ? String(h).padStart(2, '0') : h}:${String(now.getMinutes()).padStart(2, '0')}`;
+  $('#weDate').textContent = now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+
+  const pill = $('#weCapPill');
+  if (pill) {
+    pill.textContent = weState.meta.kind === 'video'
+      ? 'Live video · Normal Clock'
+      : weState.meta.kind === 'animated'
+        ? 'Animated · Normal Clock'
+        : weState.meta.kind === 'html'
+          ? 'HTML live · Normal Clock'
+          : hasDepth
+            ? (effStyle.style === 'depth' ? 'Depth Clock active' : 'Depth capable · Normal mode')
+            : 'Static photo · Normal Clock';
+  }
+  const noteEl = $('#weCapsNote');
+  if (noteEl) {
+    noteEl.textContent = hasDepth
+      ? 'This wallpaper includes a foreground cut-out. Switch between Auto, Depth, and Normal or tune Depth strength live.'
+      : weState.meta.capabilities.depthReason;
+  }
+  const frameBtn = $('#weOpenFraming');
+  if (frameBtn) frameBtn.hidden = !weState.meta.capabilities.supportsFraming;
+}
+
+function weEffectiveTone() {
+  const c = weState?.draft?.clockColor || 'auto';
+  if (c === 'white' || c === 'dark') return c;
+  if (c === 'auto' || c === 'default') return weState?.adaptiveTheme?.polarity || weState?.autoTone || 'white';
+  return c;
+}
+function weFill() {
+  const c = weState?.draft?.clockColor || 'auto';
+  if (['auto', 'default', 'white', 'dark'].includes(c)) return null;
+  return clockFillFor(c, weState?.palette || [], weState?.draft?.clockCustom);
+}
+
+function weBuildControls() {
+  const box = $('#weControls');
+  if (!box || !weState) return;
+  box.innerHTML = '';
+  const d = weState.draft;
+  const caps = weState.meta.capabilities;
+
+  const mkRow = (title, hint = '') => {
+    const r = document.createElement('div');
+    r.className = 'we-ctl';
+    const top = document.createElement('div');
+    top.className = 'we-ctl-head';
+    const t = document.createElement('span');
+    t.textContent = title;
+    top.append(t);
+    r.append(top);
+    if (hint) {
+      const h = document.createElement('div');
+      h.className = 'we-ctl-hint';
+      h.textContent = hint;
+      r.append(h);
+    }
+    box.append(r);
+    return { row: r, head: top };
+  };
+
+  // Clock style (Auto / Depth / Normal — Depth disabled honestly when unsupported)
+  const stRow = mkRow('Clock style', caps.hasDepth ? 'Recommended: ' + (weState.meta.preset.clockStyle === 'depth' ? 'Depth Clock' : 'Normal Clock') : caps.depthReason);
+  const seg = document.createElement('div');
+  seg.className = 's-seg';
+  seg.setAttribute('role', 'radiogroup');
+  for (const [val, label, dis] of [['auto', 'Auto', false], ['depth', 'Depth', !caps.hasDepth], ['normal', 'Normal', false]]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.textContent = label;
+    b.disabled = dis;
+    if (dis) b.title = caps.depthReason;
+    b.setAttribute('aria-checked', String(d.clockStyle === val));
+    b.addEventListener('click', () => {
+      if (dis) return;
+      d.clockStyle = val;
+      weBuildControls();
+      weSyncPreview();
+    });
+    seg.append(b);
+  }
+  stRow.row.append(seg);
+
+  // Depth strength (only when depth cutout actually exists)
+  const mkSlider = (label, key, min, max, step, fmt, { disabled = false, hint = '' } = {}) => {
+    const { row, head } = mkRow(label, hint);
+    const out = document.createElement('output');
+    out.textContent = fmt(d[key]);
+    head.append(out);
+    const inp = document.createElement('input');
+    inp.type = 'range';
+    inp.min = String(min);
+    inp.max = String(max);
+    inp.step = String(step);
+    inp.value = String(d[key]);
+    inp.disabled = disabled;
+    const paint = () => {
+      inp.style.setProperty('--fill', ((inp.value - min) / (max - min)) * 100 + '%');
+      out.textContent = fmt(+inp.value);
+    };
+    inp.addEventListener('input', () => {
+      d[key] = +inp.value;
+      paint();
+      weSyncPreview();
+    });
+    paint();
+    row.append(inp);
+  };
+
+  if (caps.hasDepth) {
+    const eff = resolveEffectiveClockStyle(d.clockStyle, weState.meta);
+    mkSlider('Depth strength', 'depthStrength', 0, 100, 1, (v) => `${v}%`, {
+      disabled: eff.style !== 'depth',
+      hint: eff.style !== 'depth' ? 'Switch Clock style to Depth to adjust foreground overlap.' : 'Adjust foreground layer overlap opacity.',
+    });
+  }
+
+  // Clock colour (Auto, Light, Dark, 5 wallpaper swatches, Custom)
+  const colRow = mkRow('Clock colour', 'Auto adapts clock colour and contrast to the wallpaper.');
+  const cc = document.createElement('div');
+  cc.className = 'cc-row';
+    const bg = weState.adaptiveTheme && !weState.adaptiveTheme.monochrome
+      ? `linear-gradient(to bottom, ${weState.adaptiveTheme.topColor}, ${weState.adaptiveTheme.bottomColor})`
+      : 'linear-gradient(135deg, #f4f8f9 50%, #181e22 50%)';
+  const swatchOpts = [
+    { id: 'auto', label: 'Auto (Adaptive)', bg, auto: true },
+    ...BASE_SWATCHES.map((o) => ({ ...o, label: o.id === 'white' ? 'Light' : 'Dark' })),
+    ...(weState.palette || []).map((c, i) => ({ id: 'w' + i, label: `From wallpaper (${c})`, bg: swatchBg(c) })),
+  ];
+  const markCc = () => cc.querySelectorAll('.cc-swatch').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.id === d.clockColor)));
+  for (const o of swatchOpts) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cc-swatch' + (o.auto ? ' cc-auto' : '');
+    b.dataset.id = o.id;
+    b.title = o.label;
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-label', o.label);
+    b.style.background = o.bg;
+    if (o.auto) b.textContent = 'A';
+    b.addEventListener('click', () => { d.clockColor = o.id; markCc(); weSyncPreview(); });
+    cc.append(b);
+  }
+  const lab = document.createElement('label');
+  lab.className = 'cc-swatch cc-custom';
+  lab.dataset.id = 'custom';
+  lab.title = 'Custom colour';
+  lab.style.setProperty('--cc', d.clockCustom || '#ffb36b');
+  const colInp = Object.assign(document.createElement('input'), { type: 'color', value: d.clockCustom || '#ffb36b' });
+  colInp.addEventListener('input', () => { d.clockCustom = colInp.value; d.clockColor = 'custom'; lab.style.setProperty('--cc', colInp.value); markCc(); weSyncPreview(); });
+  lab.append(colInp);
+  cc.append(lab);
+  markCc();
+  colRow.row.append(cc);
+
+  // Readability treatment
+  const trRow = mkRow('Readability treatment');
+  const trSeg = document.createElement('div');
+  trSeg.className = 's-seg';
+  trSeg.setAttribute('role', 'radiogroup');
+  for (const [val, label] of [['auto', 'Auto'], ['none', 'Clean'], ['soft', 'Soft'], ['strong', 'Strong']]) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.textContent = label;
+    b.setAttribute('aria-checked', String(d.clockTreatment === val));
+    b.addEventListener('click', () => {
+      d.clockTreatment = val;
+      trSeg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-checked', String(x === b)));
+      weSyncPreview();
+    });
+    trSeg.append(b);
+  }
+  trRow.row.append(trSeg);
+
+  mkSlider('Clock position', 'clockTop', 2, 40, 0.5, (v) => `${v}%`);
+  mkSlider('Clock size', 'clockScale', 50, 150, 1, (v) => `${v}%`);
+  mkSlider('Clock weight', 'clockWeight', 200, 700, 10, (v) => String(v));
+  mkSlider('Bottom fade', 'clockFade', 0, 100, 5, (v) => (v ? `${v}%` : 'Off'));
+  mkSlider('Wallpaper blur', 'wallBlur', 0, 20, 1, (v) => (v ? `${v}px` : 'Off'));
+}
+
+async function loadWallIntoEditor(wallId) {
+  weCleanupUrls();
+  let rec = null;
+  if (!BUILTINS[wallId]) {
+    rec = await getWallpaper(wallId).catch(() => null);
+  }
+  const meta = getWallpaperMeta(wallId, rec);
+  const p = profile();
+  const saved = p.wallClocks?.[wallId] || {};
+  const preset = effectiveWallpaperPreset(meta, null);
+  const bgUrl = BUILTINS[wallId]
+    ? BUILTINS[wallId].bg
+    : (rec?.bg && meta.kind !== 'html' ? URL.createObjectURL(rec.bg) : '');
+  const fgUrl = BUILTINS[wallId]
+    ? BUILTINS[wallId].fg
+    : (rec?.fg ? URL.createObjectURL(rec.fg) : null);
+
+  weState = {
+    wallId,
+    rec,
+    meta,
+    bgUrl,
+    fgUrl,
+    palette: [],
+    autoTone: meta.recommendedTextColor === 'dark' ? 'dark' : 'white',
+    draft: {
+      clockStyle: saved.clockStyle ?? preset.clockStyle ?? 'auto',
+      clockColor: (!saved.clockColor || saved.clockColor === 'default') ? (preset.clockColor || 'auto') : saved.clockColor,
+      clockCustom: saved.clockCustom ?? preset.clockCustom ?? '#ffb36b',
+      clockTop: saved.top ?? preset.clockTop ?? 14,
+      clockLeft: saved.left ?? preset.clockLeft ?? 0,
+      clockScale: saved.clockScale ?? preset.clockScale ?? 100,
+      clockWeight: saved.clockWeight ?? preset.clockWeight ?? 400,
+      clockFade: saved.clockFade ?? preset.clockFade ?? 0,
+      depthStrength: saved.depthStrength ?? preset.depthStrength ?? 100,
+      clockTreatment: saved.clockTreatment ?? preset.clockTreatment ?? 'auto',
+      wallBlur: state.settings.wallBlur ?? preset.wallBlur ?? 0,
+    },
+  };
+
+  $('#weTitle').textContent = `Customize · ${meta.name}`;
+  $('#weSub').textContent = meta.builtin
+    ? `Personal override for ${modesOn() ? profile().name + ' mode' : 'this wallpaper'}. Built-in defaults stay preserved.`
+    : `Custom ${kindLabel(meta.kind).toLowerCase()} wallpaper. Edits save without re-importing.`;
+
+  const bgImg = $('#weBgImg');
+  const fgImg = $('#weFgImg');
+  const vid = $('#weVideo');
+  if (meta.kind === 'video' && bgUrl) {
+    vid.src = bgUrl;
+    vid.play().catch(() => {});
+  } else if (bgUrl) {
+    bgImg.src = bgUrl;
+    bgImg.onload = () => {
+      try {
+        weState.palette = pictureColors(bgImg);
+        const sampled = sampleMediaContrast(bgImg, { band: estimateClockBand({ topPct: weState.draft.clockTop, leftVw: weState.draft.clockLeft, scalePct: weState.draft.clockScale }), viewW: 640, viewH: 360 });
+        if (sampled?.clock?.tone) weState.autoTone = sampled.clock.tone;
+        weState.adaptiveTheme = deriveAdaptiveClockColor(weState.palette, sampled?.clock || { tone: weState.autoTone, meanLum: weState.autoTone === 'dark' ? 0.72 : 0.25, stdDev: 0.14 });
+        weBuildControls();
+        weSyncPreview();
+      } catch { /* ignore */ }
+    };
+  }
+  if (fgUrl) fgImg.src = fgUrl;
+
+  const selWrap = $('#weWallSelect');
+  if (selWrap) {
+    const customList = await listWallpapers().catch(() => []);
+    const opts = [
+      ...[...REGULAR_WALLPAPER_IDS, ...WORK_WALLPAPER_IDS, ...GAMING_WALLPAPER_IDS, ...Object.keys(LEGACY_BUILTINS)].map((id) => ({
+        value: id,
+        label: BUILTINS[id].name + (BUILTINS[id].capabilities.hasDepth ? ' (Depth)' : BUILTINS[id].kind === 'video' ? ' (Video)' : ''),
+      })),
+      ...customList.map((w) => ({ value: w.id, label: `${w.name} (Custom)` })),
+    ];
+    selWrap.replaceChildren(createGlassSelect({
+      value: wallId,
+      ariaLabel: 'Choose wallpaper to customize',
+      options: opts,
+      onChange: (nextId) => loadWallIntoEditor(nextId),
+    }));
+  }
+
+  weBuildControls();
+  weSyncPreview();
+}
+
+async function openWallpaperEditor(wallId = profile().wallpaper || FALLBACK_WALL_ID) {
+  if (!weDlg) return;
+  closeOpenGlassMenu();
+  await loadWallIntoEditor(wallId);
+  if (!weDlg.open) weDlg.showModal();
+}
+
+function closeWallpaperEditor() {
+  weCleanupUrls();
+  weState = null;
+  if (weDlg?.open) weDlg.close();
+}
+
+$('#weClose')?.addEventListener('click', closeWallpaperEditor);
+$('#weCancel')?.addEventListener('click', closeWallpaperEditor);
+weDlg?.addEventListener('click', (e) => { if (e.target === weDlg) closeWallpaperEditor(); });
+weDlg?.addEventListener('close', () => { weCleanupUrls(); weState = null; });
+$('#weResetDefaults')?.addEventListener('click', () => {
+  if (!weState) return;
+  const preset = effectiveWallpaperPreset(weState.meta, null);
+  weState.draft = {
+    clockStyle: preset.clockStyle || 'auto',
+    clockColor: preset.clockColor || 'auto',
+    clockCustom: preset.clockCustom || '#ffb36b',
+    clockTop: preset.clockTop ?? 14,
+    clockLeft: preset.clockLeft ?? 0,
+    clockScale: preset.clockScale ?? 100,
+    clockWeight: preset.clockWeight ?? 400,
+    clockFade: preset.clockFade ?? 0,
+    depthStrength: preset.depthStrength ?? 100,
+    clockTreatment: preset.clockTreatment || 'auto',
+    wallBlur: preset.wallBlur ?? 0,
+  };
+  weBuildControls();
+  weSyncPreview();
+});
+$('#weOpenFraming')?.addEventListener('click', () => {
+  if (weState?.rec) openFraming(weState.rec);
+});
+$('#weSave')?.addEventListener('click', async () => {
+  if (!weState) return;
+  const { wallId, draft } = weState;
+  const p = profile();
+  const prev = p.wallClocks?.[wallId] || {};
+  p.wallClocks = {
+    ...p.wallClocks,
+    [wallId]: {
+      ...prev,
+      clockStyle: draft.clockStyle,
+      clockColor: draft.clockColor,
+      clockCustom: draft.clockCustom,
+      top: draft.clockTop,
+      left: draft.clockLeft,
+      clockScale: draft.clockScale,
+      clockWeight: draft.clockWeight,
+      clockFade: draft.clockFade,
+      depthStrength: draft.depthStrength,
+      clockTreatment: draft.clockTreatment,
+    },
+  };
+  state.settings.wallBlur = draft.wallBlur;
+  contrastCache.invalidateWall(wallId);
+  if (wallKey(p) === wallId) {
+    loadClock(state);
+    applyTypeStyle();
+    applyClockTop();
+    readWallBrightness(wallId, true);
+  }
+  save();
+  closeWallpaperEditor();
+  if (sdlg.open) { renderWallGrid(); renderCollectionsPanel(); settingsUI.refresh(); }
+});
+
 /* ============================ engine overlay ============================ */
 
 const engineOverlay = $('#engineOverlay');
@@ -5584,25 +6147,294 @@ function formatUpdateError(err) {
   return 'Couldn’t reach GitHub. Check your connection and try again.';
 }
 
+let lastCheckedAt = 0;
+let savedFolderInfo = { hasFolder: false, name: '', permission: 'none' };
+let recoveryJournal = null;
+let lastInstalledInfo = null;
+let updaterState = { stage: 'idle', message: '', progress: null, cancellable: false, error: '', recovered: null, details: '', verificationNote: '', verified: null, version: '' };
+let activeUpdateAbort = null;
+
+async function refreshUpdaterMeta({ notifyRecovery = false } = {}) {
+  try {
+    if (canUseFolderUpdater()) {
+      const f = await getSavedFolderState();
+      savedFolderInfo = { hasFolder: f.hasFolder, name: f.name, permission: f.permission };
+    }
+    recoveryJournal = await getRecoveryJournal();
+    lastInstalledInfo = await getLastInstalledUpdate();
+    if (notifyRecovery && recoveryJournal) showRecoveryNotice(recoveryJournal);
+    if (sdlg?.open) settingsUI.refresh();
+  } catch (err) {
+    note('updater metadata unavailable', err);
+  }
+}
+
+function showRecoveryNotice(journal) {
+  if (!journal) return;
+  $('#updNote')?.remove();
+  $('#updRecoveryNote')?.remove();
+  const el = document.createElement('div');
+  el.id = 'updRecoveryNote';
+  el.className = 'upd-note upd-recovery-note in';
+  el.setAttribute('role', 'alert');
+  el.innerHTML = `
+    <div class="upd-top">
+      <img class="upd-logo" src="assets/icon48.png" alt="">
+      <div class="upd-titles"><span class="upd-kicker upd-err-kicker">Update interrupted</span><b class="upd-title">Recovery recommended</b><span class="upd-ver"></span></div>
+      <button type="button" class="upd-x" aria-label="Dismiss recovery notice">${X_ICON}</button>
+    </div>
+    <p class="upd-sub">An update to v${journal.toVersion || '?'} did not finish cleanly. Restore your previous Lumina Tab files before reloading.</p>
+    <div class="upd-btns">
+      <button type="button" class="upd-btn" data-k="open">Open About</button>
+      <button type="button" class="upd-btn primary" data-k="recover">Restore files</button>
+    </div>`;
+  el.querySelector('.upd-ver').textContent = journal.folderName ? `Folder: ${journal.folderName}` : '';
+  el.querySelector('.upd-x').addEventListener('click', () => el.remove());
+  el.querySelector('[data-k="open"]').addEventListener('click', () => {
+    el.remove();
+    if (!sdlg.open) openSettings();
+    settingsUI.openSection?.('about');
+  });
+  el.querySelector('[data-k="recover"]').addEventListener('click', async (ev) => {
+    ev.currentTarget.disabled = true;
+    await runRecoveryFlow();
+    if (!recoveryJournal) el.remove();
+  });
+  document.body.append(el);
+}
+
+function openFolderSetupDialog() {
+  ensureDialogStyle();
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'ui-pop upd-setup-dlg';
+    dlg.setAttribute('aria-labelledby', 'updSetupTitle');
+    dlg.innerHTML = `
+      <h3 id="updSetupTitle">Choose your Lumina Tab folder</h3>
+      <p>To install updates directly, Chrome needs your one-time permission to edit your unpacked Lumina Tab folder. You can change or forget it anytime.</p>
+      <div class="upd-setup-steps">
+        <div><b>1.</b> Open <code>chrome://extensions</code></div>
+        <div><b>2.</b> Find <b>Lumina Tab</b> → click <b>Details</b></div>
+        <div><b>3.</b> Note the path under <b>Loaded from</b></div>
+        <div><b>4.</b> Pick that exact folder (containing <code>manifest.json</code>)</div>
+      </div>
+      <div class="upd-setup-err" hidden></div>
+      <div class="ui-actions pc-actions">
+        <button type="button" class="ui-btn ui-cancel">Cancel</button>
+        <button type="button" class="ui-btn primary" data-k="pick">Choose folder</button>
+      </div>`;
+    const errBox = dlg.querySelector('.upd-setup-err');
+    const pickBtn = dlg.querySelector('[data-k="pick"]');
+    const done = (val) => {
+      dlg.close();
+      dlg.remove();
+      resolve(val);
+    };
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
+    dlg.querySelector('.ui-cancel').addEventListener('click', () => done(null));
+    pickBtn.addEventListener('click', async () => {
+      errBox.hidden = true;
+      pickBtn.disabled = true;
+      try {
+        const res = await chooseInstallFolder({ runningVersion: appVersion || undefined });
+        savedFolderInfo = { hasFolder: true, name: res.name, permission: 'granted' };
+        settingsUI.refresh();
+        done(res.handle);
+      } catch (err) {
+        if (err?.kind === 'cancelled') {
+          pickBtn.disabled = false;
+          return;
+        }
+        errBox.textContent = err?.message || 'Could not select that folder.';
+        errBox.hidden = false;
+        pickBtn.disabled = false;
+      }
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+    dlg.querySelector('.ui-cancel').focus();
+  });
+}
+
+function openHowToFinishDialog(version) {
+  ensureDialogStyle();
+  const dlg = document.createElement('dialog');
+  dlg.className = 'ui-pop upd-setup-dlg';
+  dlg.setAttribute('aria-labelledby', 'updFinishTitle');
+  dlg.innerHTML = `
+    <h3 id="updFinishTitle">Finish updating to v${version || ''}</h3>
+    <p>Lumina Tab’s files have been updated. Your settings, modes, widgets, notes, wallpapers, and custom icons stay safely in Chrome storage.</p>
+    <div class="upd-setup-steps">
+      <div><b>1.</b> Open <code>chrome://extensions</code></div>
+      <div><b>2.</b> Find <b>Lumina Tab</b></div>
+      <div><b>3.</b> Click the <b>Reload (↻)</b> icon on its card</div>
+    </div>
+    <p class="upd-setup-note">You can also trigger Chrome’s reload directly below. If it doesn’t reload automatically, use step 3 above.</p>
+    <div class="ui-actions pc-actions">
+      <button type="button" class="ui-btn ui-cancel">Close</button>
+      ${canReloadExtension() ? '<button type="button" class="ui-btn primary" data-k="reload">Reload Lumina now</button>' : ''}
+    </div>`;
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  dlg.querySelector('.ui-cancel').addEventListener('click', close);
+  dlg.querySelector('[data-k="reload"]')?.addEventListener('click', () => {
+    try { chrome.runtime.reload(); } catch { close(); }
+  });
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.querySelector('.ui-cancel').focus();
+}
+
+async function runRecoveryFlow() {
+  let dir = (await getSavedFolderState()).handle;
+  if (!dir) {
+    dir = await openFolderSetupDialog();
+    if (!dir) return;
+  }
+  updaterState = { stage: 'rolling-back', message: 'Restoring previous files…', progress: null, cancellable: false, error: '', recovered: null, details: '', verificationNote: '', verified: null, version: recoveryJournal?.toVersion || '' };
+  settingsUI.refresh();
+  try {
+    const rb = await recoverInterruptedUpdate(dir, {
+      onProgress: (done, total) => {
+        updaterState = { ...updaterState, progress: total > 0 ? done / total : null, message: `Restoring previous files (${done}/${total})…` };
+        settingsUI.refresh();
+      },
+    });
+    if (rb.recovered) {
+      recoveryJournal = null;
+      updaterState = { stage: 'idle', message: '', progress: null, cancellable: false, error: '', recovered: null, details: '', verificationNote: '', verified: null, version: '' };
+      showToast('Previous Lumina Tab files restored.');
+    } else {
+      recoveryJournal = await getRecoveryJournal();
+      updaterState = {
+        stage: 'error',
+        message: 'Recovery could not restore every file.',
+        progress: null,
+        cancellable: false,
+        error: rb.errors[0] || 'Download the ZIP from GitHub Releases and extract it over your folder.',
+        recovered: false,
+        details: rb.errors.join('; '),
+        verificationNote: '',
+        verified: null,
+        version: recoveryJournal?.toVersion || '',
+      };
+    }
+  } catch (err) {
+    updaterState = {
+      stage: 'error',
+      message: 'Recovery could not run.',
+      progress: null,
+      cancellable: false,
+      error: err?.message || 'Grant folder permission to restore previous files.',
+      recovered: false,
+      details: '',
+      verificationNote: '',
+      verified: null,
+      version: recoveryJournal?.toVersion || '',
+    };
+  }
+  settingsUI.refresh();
+}
+
+async function startFolderUpdate(rel) {
+  if (!rel || activeUpdateAbort) return;
+  if (!canUseFolderUpdater()) {
+    updaterState = { stage: 'error', message: 'Folder updates unavailable', progress: null, cancellable: false, error: 'This browser does not support folder-based updates. Use Download ZIP instead.', recovered: null, details: '', verificationNote: '', verified: null, version: rel.version || '' };
+    settingsUI.refresh();
+    return;
+  }
+
+  let dir = (await getSavedFolderState()).handle;
+  if (!dir) {
+    dir = await openFolderSetupDialog();
+    if (!dir) return;
+  }
+
+  // Open About in Settings so progress, verification, success, or errors are unmistakable
+  if (!sdlg.open) openSettings();
+  settingsUI.openSection?.('about');
+  hideUpdate();
+
+  const ctrl = new AbortController();
+  activeUpdateAbort = ctrl;
+  updaterState = { stage: 'checking-folder', message: 'Checking folder permission…', progress: null, cancellable: true, error: '', recovered: null, details: '', verificationNote: '', verified: null, version: rel.version };
+  settingsUI.refresh();
+
+  try {
+    const res = await installRelease(rel, {
+      dirHandle: dir,
+      runningVersion: appVersion || undefined,
+      signal: ctrl.signal,
+      onState: (st) => {
+        updaterState = {
+          ...updaterState,
+          ...st,
+          error: '',
+        };
+        settingsUI.refresh();
+      },
+    });
+    lastInstalledInfo = res;
+    savedFolderInfo = { ...savedFolderInfo, hasFolder: true, permission: 'granted' };
+    recoveryJournal = null;
+  } catch (err) {
+    if (err?.kind === 'cancelled') {
+      updaterState = { stage: 'idle', message: 'Update cancelled. Nothing was changed.', progress: null, cancellable: false, error: '', recovered: null, details: '', verificationNote: '', verified: null, version: rel.version };
+    } else if (err?.kind === 'wrong-folder' || err?.kind === 'wrong-extension' || err?.kind === 'version-mismatch' || err?.kind === 'git-repo') {
+      recoveryJournal = await getRecoveryJournal();
+      updaterState = {
+        stage: 'error',
+        message: 'Folder validation failed',
+        progress: null,
+        cancellable: false,
+        error: err.message,
+        recovered: null,
+        details: err.details || '',
+        verificationNote: '',
+        verified: null,
+        version: rel.version,
+      };
+    } else {
+      recoveryJournal = await getRecoveryJournal();
+      updaterState = {
+        stage: 'error',
+        message: err?.kind === 'rollback-failed' ? 'Update failed — recovery needed' : 'Update failed',
+        progress: null,
+        cancellable: false,
+        error: err?.message || 'The update could not be completed. Nothing was corrupted.',
+        recovered: err?.recovered ?? null,
+        details: err?.details || '',
+        verificationNote: '',
+        verified: null,
+        version: rel.version,
+      };
+    }
+  } finally {
+    activeUpdateAbort = null;
+    settingsUI.refresh();
+  }
+}
+
 async function runUpdateCheck(btn) {
   if (btn) btn.disabled = true;
   updateHint = 'Checking GitHub…';
   settingsUI.refresh();
   try {
     const res = await checkUpdateStatus({ force: true, ignoreDismissed: true });
+    lastCheckedAt = Date.now();
     releasesState = res.status === 'empty'
       ? { status: 'empty', releases: [], error: '' }
       : { status: 'ready', releases: res.releases, error: '' };
     if (res.status === 'update') {
       updateFound = res.latest;
-      updateHint = `${PRODUCT_NAME} ${res.latest.version} is out (you have ${res.version || appVersion})`;
+      updateHint = `${PRODUCT_NAME} ${res.latest.version} is available`;
       showUpdate({ again: true });
     } else if (res.status === 'empty') {
       updateFound = null;
-      updateHint = `No published releases yet on GitHub (installed ${PRODUCT_NAME} ${res.version || appVersion})`;
+      updateHint = 'No published releases yet on GitHub';
     } else {
       updateFound = null;
-      updateHint = `You’re up to date (${PRODUCT_NAME} ${res.version || appVersion})`;
+      updateHint = 'You’re up to date';
     }
   } catch (err) {
     updateHint = formatUpdateError(err);
@@ -5621,6 +6453,7 @@ async function loadReleases({ force = false } = {}) {
   if (!force) {
     const cached = (await store.get('upd:last').catch(() => ({})))['upd:last'];
     if (cached && Array.isArray(cached.releases) && Date.now() - (cached.at || 0) <= 86400000) {
+      lastCheckedAt = Number(cached.at) || 0;
       releasesState = cached.empty
         ? { status: 'empty', releases: [], error: '' }
         : { status: 'ready', releases: cached.releases, error: '' };
@@ -5632,6 +6465,7 @@ async function loadReleases({ force = false } = {}) {
   settingsUI.refresh();
   try {
     const res = await checkUpdateStatus({ force: true, ignoreDismissed: true });
+    lastCheckedAt = Date.now();
     releasesState = res.status === 'empty'
       ? { status: 'empty', releases: [], error: '' }
       : { status: 'ready', releases: res.releases, error: '' };
@@ -5644,84 +6478,309 @@ async function loadReleases({ force = false } = {}) {
 function renderReleasesBox(box) {
   if (!box) return;
   box.innerHTML = '';
+
+  const channel = getInstallChannelInfo();
+  const latest = releasesState.status === 'ready' && releasesState.releases.length ? releasesState.releases[0] : null;
+  const hasUpdate = !!updateFound;
+  const activeRel = updateFound || latest;
+  const busy = ['checking-folder', 'downloading', 'verifying', 'preparing', 'installing', 'rolling-back'].includes(updaterState.stage);
+  const isSuccess = updaterState.stage === 'success';
+  const isError = updaterState.stage === 'error';
+
+  const card = document.createElement('div');
+  card.className = 'upd-card' + (busy ? ' is-busy' : '') + (isSuccess ? ' is-success' : '') + (isError ? ' is-error' : '');
+
+  // Header + status badge
   const head = document.createElement('div');
-  head.className = 'rel-head';
+  head.className = 'upd-card-head';
+  const titleWrap = document.createElement('div');
   const title = document.createElement('span');
   title.className = 's-title';
-  title.textContent = 'Releases';
-  const links = document.createElement('div');
-  links.className = 'rel-links';
-  for (const [label, href] of [['Repository', REPO_URL], ['GitHub Releases', RELEASES_URL]]) {
-    const a = document.createElement('a');
-    a.className = 'rel-link';
-    a.href = href;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = label;
-    links.append(a);
-  }
-  head.append(title, links);
-  box.append(head);
-
-  if (releasesState.status === 'idle' || releasesState.status === 'loading') {
-    const p = document.createElement('p');
-    p.className = 'rel-msg';
-    p.textContent = 'Loading releases from GitHub…';
-    box.append(p);
-    return;
-  }
-  if (releasesState.status === 'error') {
-    const row = document.createElement('div');
-    row.className = 'rel-err';
-    const p = document.createElement('span');
-    p.textContent = releasesState.error || 'Couldn’t reach GitHub.';
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'btn sm ghost';
-    retry.textContent = 'Retry';
-    retry.addEventListener('click', () => loadReleases({ force: true }));
-    row.append(p, retry);
-    box.append(row);
-    return;
-  }
-  if (releasesState.status === 'empty' || !releasesState.releases.length) {
-    const p = document.createElement('p');
-    p.className = 'rel-msg';
-    p.textContent = `No releases have been published yet for ${PRODUCT_NAME}.`;
-    box.append(p);
-    return;
-  }
-  const latest = releasesState.releases[0];
-  const item = document.createElement('div');
-  item.className = 'rel-item';
-  const notes = document.createElement('a');
-  notes.className = 'rel-name';
-  notes.href = latest.notes;
-  notes.target = '_blank';
-  notes.rel = 'noopener noreferrer';
-  const vLabel = `v${latest.version}`;
-  notes.textContent = latest.title && latest.title !== vLabel && latest.title !== latest.version
-    ? `Latest: ${vLabel} · ${latest.title}`
-    : `Latest: ${vLabel}`;
-  const right = document.createElement('span');
-  right.className = 'rel-meta';
-  const dateTxt = latest.publishedAt ? new Date(latest.publishedAt).toLocaleDateString() : 'Release';
-  if (latest.download && latest.download !== latest.notes) {
-    const dl = document.createElement('a');
-    dl.className = 'rel-link';
-    dl.href = latest.download;
-    dl.target = '_blank';
-    dl.rel = 'noopener noreferrer';
-    dl.textContent = 'Download latest ZIP';
-    right.append(dl, document.createTextNode(` · ${dateTxt}`));
+  title.textContent = 'Update status';
+  titleWrap.append(title);
+  const badge = document.createElement('span');
+  if (recoveryJournal) {
+    badge.className = 'upd-badge is-err';
+    badge.textContent = 'Recovery needed';
+  } else if (busy) {
+    badge.className = 'upd-badge is-busy';
+    badge.textContent = updaterState.stage === 'rolling-back' ? 'Rolling back' : 'Updating…';
+  } else if (isSuccess) {
+    badge.className = 'upd-badge is-ok';
+    badge.textContent = 'Installed';
+  } else if (isError) {
+    badge.className = 'upd-badge is-err';
+    badge.textContent = 'Update failed';
   } else {
-    right.textContent = dateTxt;
+    badge.className = 'upd-badge ' + (hasUpdate ? 'is-new' : releasesState.status === 'error' ? 'is-err' : 'is-ok');
+    badge.textContent = hasUpdate
+      ? 'Update available'
+      : releasesState.status === 'loading'
+        ? 'Checking…'
+        : releasesState.status === 'error'
+          ? 'Check failed'
+          : releasesState.status === 'ready'
+            ? 'Up to date'
+            : 'Not checked';
   }
-  item.append(notes, right);
-  const list = document.createElement('div');
-  list.className = 'rel-list';
-  list.append(item);
-  box.append(list);
+  head.append(titleWrap, badge);
+  card.append(head);
+
+  // Version & channel metadata grid
+  const grid = document.createElement('dl');
+  grid.className = 'upd-grid';
+  const addRow = (k, v) => {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); dd.textContent = v;
+    grid.append(dt, dd);
+  };
+  addRow('Installed', appVersion ? `v${appVersion}` : '—');
+  addRow('Latest stable', latest ? `v${latest.version}` : (releasesState.status === 'empty' ? 'None published' : '—'));
+  if (latest?.publishedAt) addRow('Released', new Date(latest.publishedAt).toLocaleDateString());
+  addRow('Last checked', formatLastChecked(lastCheckedAt));
+  addRow('Channel', channel.label);
+  card.append(grid);
+
+  // State F (Recovery): incomplete update journal detected
+  if (recoveryJournal && !busy) {
+    const rec = document.createElement('div');
+    rec.className = 'upd-state-box is-err';
+    rec.innerHTML = '<b>Interrupted update detected</b><p></p><div class="upd-state-actions"></div>';
+    const errDetail = recoveryJournal.error
+      ? `: ${String(recoveryJournal.error).trim().replace(/[.!?]+$/, '')}.`
+      : '.';
+    rec.querySelector('p').textContent = `An earlier update to v${recoveryJournal.toVersion || '?'} did not finish${errDetail} Restore your backed-up files before reloading Chrome.`;
+    const ra = rec.querySelector('.upd-state-actions');
+    const rb = document.createElement('button');
+    rb.type = 'button'; rb.className = 'btn sm primary'; rb.textContent = 'Restore previous files';
+    rb.addEventListener('click', () => runRecoveryFlow());
+    const db = document.createElement('button');
+    db.type = 'button'; db.className = 'btn sm ghost'; db.textContent = 'Dismiss';
+    db.addEventListener('click', async () => { await clearRecoveryJournal(); recoveryJournal = null; settingsUI.refresh(); });
+    ra.append(rb, db);
+    card.append(rec);
+  }
+
+  // State D: Installing (real measurable progress only)
+  if (busy) {
+    const progBox = document.createElement('div');
+    progBox.className = 'upd-state-box is-busy';
+    const stageLbl = document.createElement('div');
+    stageLbl.className = 'upd-prog-label';
+    stageLbl.textContent = updaterState.message || 'Preparing update…';
+    const pctSpan = document.createElement('span');
+    pctSpan.textContent = typeof updaterState.progress === 'number' ? `${Math.round(updaterState.progress * 100)}%` : '';
+    const topRow = document.createElement('div');
+    topRow.className = 'upd-prog-top';
+    topRow.append(stageLbl, pctSpan);
+    const bar = document.createElement('div');
+    bar.className = 'upd-prog-bar' + (typeof updaterState.progress === 'number' ? '' : ' is-indeterminate');
+    bar.setAttribute('role', 'progressbar');
+    if (typeof updaterState.progress === 'number') {
+      bar.setAttribute('aria-valuenow', String(Math.round(updaterState.progress * 100)));
+      bar.setAttribute('aria-valuemin', '0');
+      bar.setAttribute('aria-valuemax', '100');
+    }
+    const fill = document.createElement('span');
+    if (typeof updaterState.progress === 'number') fill.style.width = `${Math.round(updaterState.progress * 100)}%`;
+    bar.append(fill);
+    progBox.append(topRow, bar);
+    if (updaterState.verificationNote) {
+      const vn = document.createElement('p');
+      vn.className = 'upd-verify-note';
+      vn.textContent = updaterState.verificationNote;
+      progBox.append(vn);
+    }
+    const footRow = document.createElement('div');
+    footRow.className = 'upd-prog-foot';
+    const noteTxt = document.createElement('span');
+    noteTxt.textContent = updaterState.cancellable ? 'Safe to cancel before installation begins.' : 'Installing files — please keep this tab open.';
+    footRow.append(noteTxt);
+    if (updaterState.cancellable && activeUpdateAbort) {
+      const cb = document.createElement('button');
+      cb.type = 'button'; cb.className = 'btn sm ghost'; cb.textContent = 'Cancel';
+      cb.addEventListener('click', () => activeUpdateAbort?.abort());
+      footRow.append(cb);
+    }
+    progBox.append(footRow);
+    card.append(progBox);
+  } else if (isSuccess) {
+    // State E: Successful installation — honest reload required!
+    const okBox = document.createElement('div');
+    okBox.className = 'upd-state-box is-ok';
+    const h = document.createElement('b');
+    h.textContent = `Lumina Tab v${updaterState.version || activeRel?.version || ''} files installed`;
+    const p = document.createElement('p');
+    p.textContent = 'All settings, modes, widgets, notes, wallpapers, and custom icons stay intact in Chrome storage. Reload Lumina Tab from chrome://extensions to activate the new version.';
+    const vBadge = document.createElement('span');
+    vBadge.className = 'upd-verify-pill ' + (updaterState.verified ? 'is-verified' : 'is-warn');
+    vBadge.textContent = updaterState.verified
+      ? 'SHA-256 verified'
+      : 'Archive validated (no digest published)';
+    const sa = document.createElement('div');
+    sa.className = 'upd-state-actions';
+    const how = document.createElement('button');
+    how.type = 'button'; how.className = 'btn sm primary'; how.textContent = 'How to finish';
+    how.addEventListener('click', () => openHowToFinishDialog(updaterState.version || activeRel?.version || ''));
+    sa.append(how);
+    if (canReloadExtension()) {
+      const relBtn = document.createElement('button');
+      relBtn.type = 'button'; relBtn.className = 'btn sm ghost'; relBtn.textContent = 'Reload now';
+      relBtn.addEventListener('click', () => { try { chrome.runtime.reload(); } catch { openHowToFinishDialog(updaterState.version || ''); } });
+      sa.append(relBtn);
+    }
+    okBox.append(h, vBadge, p, sa);
+    card.append(okBox);
+  } else if (isError) {
+    // State F: Failure with honest recovery details + Retry + Download ZIP
+    const errBox = document.createElement('div');
+    errBox.className = 'upd-state-box is-err';
+    const h = document.createElement('b');
+    h.textContent = updaterState.message || 'Update failed';
+    const p = document.createElement('p');
+    p.textContent = updaterState.error || 'Could not install this update.';
+    errBox.append(h, p);
+    if (updaterState.recovered === true) {
+      const rNote = document.createElement('span');
+      rNote.className = 'upd-verify-pill is-verified';
+      rNote.textContent = 'Previous files restored';
+      errBox.append(rNote);
+    } else if (updaterState.recovered === false) {
+      const rNote = document.createElement('span');
+      rNote.className = 'upd-verify-pill is-err';
+      rNote.textContent = 'Rollback incomplete — reinstall recommended';
+      errBox.append(rNote);
+    }
+    if (updaterState.details) {
+      const det = document.createElement('small');
+      det.className = 'upd-err-det';
+      det.textContent = updaterState.details;
+      errBox.append(det);
+    }
+    const ea = document.createElement('div');
+    ea.className = 'upd-state-actions';
+    if (hasUpdate && activeRel) {
+      const retry = document.createElement('button');
+      retry.type = 'button'; retry.className = 'btn sm primary'; retry.textContent = 'Retry update';
+      retry.addEventListener('click', () => startFolderUpdate(activeRel));
+      ea.append(retry);
+    }
+    if (activeRel?.download && activeRel.download !== activeRel.notes) {
+      const dl = document.createElement('a');
+      dl.className = 'btn sm ghost'; dl.href = activeRel.download; dl.target = '_blank'; dl.rel = 'noopener noreferrer';
+      dl.textContent = 'Download ZIP';
+      ea.append(dl);
+    }
+    errBox.append(ea);
+    card.append(errBox);
+  } else if (latest?.summary) {
+    const notes = document.createElement('p');
+    notes.className = 'upd-notes';
+    notes.textContent = latest.summary;
+    card.append(notes);
+  } else if (releasesState.status === 'error') {
+    const errP = document.createElement('p');
+    errP.className = 'upd-notes is-err';
+    errP.textContent = releasesState.error || 'Couldn’t reach GitHub.';
+    card.append(errP);
+  }
+
+  // Primary & secondary actions (State A / idle)
+  if (!busy && !isSuccess && !isError) {
+    const actions = document.createElement('div');
+    actions.className = 'upd-card-actions';
+    if (hasUpdate && activeRel && channel.channel === 'unpacked' && canUseFolderUpdater()) {
+      const updBtn = document.createElement('button');
+      updBtn.type = 'button';
+      updBtn.className = 'btn sm primary';
+      updBtn.textContent = 'Update now';
+      updBtn.addEventListener('click', () => startFolderUpdate(activeRel));
+      actions.append(updBtn);
+    }
+    if (activeRel?.download && activeRel.download !== activeRel.notes) {
+      const dl = document.createElement('a');
+      dl.className = `btn sm ${hasUpdate && !canUseFolderUpdater() ? 'primary' : 'ghost'}`;
+      dl.href = activeRel.download;
+      dl.target = '_blank';
+      dl.rel = 'noopener noreferrer';
+      dl.textContent = hasUpdate ? 'Download ZIP' : 'Download latest ZIP';
+      actions.append(dl);
+    }
+    if (activeRel?.notes) {
+      const wn = document.createElement('a');
+      wn.className = 'btn sm ghost';
+      wn.href = activeRel.notes;
+      wn.target = '_blank';
+      wn.rel = 'noopener noreferrer';
+      wn.textContent = 'What’s new';
+      actions.append(wn);
+    }
+    const repoLink = document.createElement('a');
+    repoLink.className = 'rel-link';
+    repoLink.href = REPO_URL;
+    repoLink.target = '_blank';
+    repoLink.rel = 'noopener noreferrer';
+    repoLink.textContent = 'GitHub';
+    actions.append(repoLink);
+    card.append(actions);
+  }
+
+  // State B / C: Saved installation folder controls for unpacked Chrome installs
+  if (channel.channel === 'unpacked' && canUseFolderUpdater()) {
+    const fBox = document.createElement('div');
+    fBox.className = 'upd-folder-box';
+    const fTop = document.createElement('div');
+    fTop.className = 'upd-folder-top';
+    const fInfo = document.createElement('div');
+    const fLbl = document.createElement('span');
+    fLbl.className = 'upd-folder-lbl';
+    fLbl.textContent = savedFolderInfo.hasFolder
+      ? `Folder: ${savedFolderInfo.name}`
+      : 'One-click updates not set up';
+    const fSub = document.createElement('span');
+    fSub.className = 'upd-folder-sub';
+    fSub.textContent = savedFolderInfo.hasFolder
+      ? (savedFolderInfo.permission === 'granted' ? 'Ready to update' : 'Permission will be requested on update')
+      : 'Optional — choose your unpacked Lumina Tab folder once.';
+    fInfo.append(fLbl, fSub);
+    fTop.append(fInfo);
+    const fBtns = document.createElement('div');
+    fBtns.className = 'upd-folder-btns';
+    const chBtn = document.createElement('button');
+    chBtn.type = 'button'; chBtn.className = 'btn sm ghost'; chBtn.disabled = busy;
+    chBtn.textContent = savedFolderInfo.hasFolder ? 'Change folder' : 'Choose folder';
+    chBtn.addEventListener('click', async () => {
+      const picked = await openFolderSetupDialog();
+      if (picked) showToast(`Saved update folder: ${savedFolderInfo.name}`);
+    });
+    fBtns.append(chBtn);
+    if (savedFolderInfo.hasFolder) {
+      const fgBtn = document.createElement('button');
+      fgBtn.type = 'button'; fgBtn.className = 'btn sm ghost'; fgBtn.disabled = busy;
+      fgBtn.textContent = 'Forget';
+      fgBtn.addEventListener('click', async () => {
+        await forgetFolder();
+        savedFolderInfo = { hasFolder: false, name: '', permission: 'none' };
+        settingsUI.refresh();
+      });
+      fBtns.append(fgBtn);
+    }
+    fBox.append(fTop, fBtns);
+    card.append(fBox);
+  }
+
+  const foot = document.createElement('p');
+  foot.className = 'upd-channel-note';
+  foot.textContent = channel.channel === 'unpacked'
+    ? (canUseFolderUpdater()
+      ? (hasUpdate && !savedFolderInfo.hasFolder
+        ? 'Initial folder setup required for Update now — or download the ZIP and reload in chrome://extensions.'
+        : 'Updates write verified release files to your chosen folder. Chrome storage data stays untouched.')
+      : 'Your browser cannot edit unpacked folders directly. Extract the ZIP over your folder and reload in chrome://extensions.')
+    : channel.explanation;
+  card.append(foot);
+
+  box.append(card);
 }
 function hideUpdate() {
   const el = $('#updNote');
@@ -5732,13 +6791,16 @@ function hideUpdate() {
 const X_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>';
 const NOTE_SUB = `Download it, unzip it over your ${PRODUCT_NAME} folder, then press ↻ on the extensions page. Your settings, notes and wallpapers stay.`;
 
-/** The update card: Lumina Tab's icon and the new version, with a link to download it. */
+/** The update card: Lumina Tab's icon, new version, Update now (opt-in folder updater), What's new, and Download ZIP. */
 async function showUpdate({ again = false } = {}) {
   if (state.settings.updateCheck === false) return;
+  if (recoveryJournal || $('#updRecoveryNote')) return; // recovery notice always takes priority
   const rel = again ? updateFound : await checkForUpdate().catch(() => null);
   if (!rel) return;
   updateFound = rel;
   $('#updNote')?.remove();
+  const folderMode = canUseFolderUpdater();
+  const needsSetup = folderMode && !savedFolderInfo.hasFolder;
   const el = document.createElement('div');
   el.id = 'updNote';
   el.className = 'upd-note';
@@ -5750,13 +6812,18 @@ async function showUpdate({ again = false } = {}) {
       <button type="button" class="upd-x" aria-label="Dismiss until the next version" title="Dismiss until the next version">${X_ICON}</button>
     </div>
     <p class="upd-sub"></p>
-    <div class="upd-bar" hidden><span></span></div>
-    <div class="upd-btns"><a class="upd-btn" target="_blank" rel="noopener" data-k="notes">What’s new</a><a class="upd-btn primary" target="_blank" rel="noopener" data-k="dl">Download</a></div>`;
+    <div class="upd-btns">
+      ${folderMode ? '<button type="button" class="upd-btn primary wide" data-k="upd">Update now</button>' : ''}
+      <a class="upd-btn" target="_blank" rel="noopener noreferrer" data-k="notes">What’s new</a>
+      <a class="upd-btn${folderMode ? '' : ' primary'}" target="_blank" rel="noopener noreferrer" data-k="dl">Download ZIP</a>
+    </div>`;
   el.querySelector('.upd-title').textContent = `${PRODUCT_NAME} ${rel.version}`;
-  el.querySelector('.upd-ver').textContent = appVersion ? `You have ${appVersion}` : '';
-  el.querySelector('.upd-sub').textContent = NOTE_SUB;
+  el.querySelector('.upd-ver').textContent = appVersion ? `You have v${appVersion}` : '';
+  el.querySelector('.upd-sub').textContent = rel.summary
+    || (needsSetup ? 'One-time folder setup enables one-click updates. Your settings and data stay intact.' : NOTE_SUB);
   el.querySelector('[data-k="notes"]').href = rel.notes;
   el.querySelector('[data-k="dl"]').href = rel.download;
+  el.querySelector('[data-k="upd"]')?.addEventListener('click', () => startFolderUpdate(rel));
   el.querySelector('.upd-x').addEventListener('click', () => { dismissUpdate(rel.version); hideUpdate(); });
   document.body.append(el);
   requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('in')));
@@ -5785,6 +6852,7 @@ async function boot() {
   store.remove('watch:youtube'); // Keep watching no longer supports YouTube
   store.remove('gacc:seen');     // the old Gmail-page account list (accounts now come from Gmail's feed)
   retireTabGroupsData();         // the removed Tab groups widget's saved copies, and the old updater's folder handle
+  refreshUpdaterMeta({ notifyRecovery: true }); // load saved folder state + detect any interrupted update journal
   const got = await store.get('state');
   if (!got || typeof got !== 'object') throw new Error('Unable to read saved Lumina Tab storage');
   const isFreshInstall = got.state == null;

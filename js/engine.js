@@ -49,7 +49,8 @@ async function loadSettings() {
   settings = state?.settings || {};
   stage.style.setProperty('--clock-weight', settings.clockWeight ?? 400);
   stage.style.setProperty('--clock-scale', (settings.clockScale ?? 100) / 100);
-  clockColor = settings.clockColor || 'default';
+  clockColor = settings.clockColor || 'auto';
+  if (clockColor === 'default' || clockColor === 'white') clockColor = clockColor === 'default' ? 'auto' : 'white';
   clockCustom = settings.clockCustom || '#ffb36b';
   $('#clockFade').value = settings.clockFade ?? 0;
   paintRange($('#clockFade'));
@@ -418,16 +419,18 @@ function syncOutputs() {
   stage.classList.toggle('clock-tint', !!fill && clockColor !== 'dark');
   stage.classList.toggle('clock-dark', clockColor === 'dark');
   if (fill) stage.style.setProperty('--clock-fill', fill);
-  $('#clockColorOut').textContent = { default: 'White', white: 'White', dark: 'Dark', custom: 'Your own' }[clockColor] || 'From the photo';
+  $('#clockColorOut').textContent = { default: 'Auto', auto: 'Auto', white: 'Light', dark: 'Dark', custom: 'Custom' }[clockColor] || 'From photo';
 }
 
-/** Default, Dark, five colours from the photo, and a colour picker as the sixth. */
+/** Auto, Light, Dark, five colours from the photo, and a colour picker. */
 function renderColors() {
   const row = $('#ccRow');
   row.replaceChildren();
-  const mark = () => row.querySelectorAll('.cc-swatch').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.id === (clockColor === 'default' ? 'white' : clockColor))));
+  const activeId = clockColor === 'default' ? 'auto' : clockColor;
+  const mark = () => row.querySelectorAll('.cc-swatch').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.id === activeId)));
   const pick = (id) => { clockColor = id; mark(); syncOutputs(); };
   const opts = [
+    { id: 'auto', label: 'Automatic (adaptive contrast)', bg: 'linear-gradient(135deg, #f2f6f7 50%, #1a2024 50%)' },
     ...BASE_SWATCHES,
     ...palette.map((c, i) => ({ id: 'w' + i, label: `From the photo (${c})`, bg: swatchBg(c) })),
   ];
@@ -567,9 +570,18 @@ $('#saveBtn').addEventListener('click', async () => {
       id,
       name: $('#wpName').value.trim() || 'My wallpaper',
       createdAt: Date.now(),
+      kind: 'photo',
       bg: bgBlob, fg: fgBlob, thumb,
       clockTop: +$('#clockTop').value,
       clockFade: +$('#clockFade').value, // brought back when you pick this wallpaper again
+      preset: {
+        clockStyle: 'depth',
+        clockColor,
+        clockCustom,
+        clockTop: +$('#clockTop').value,
+        clockFade: +$('#clockFade').value,
+        depthStrength: 100,
+      },
     });
     // Set it as the current wallpaper (read fresh so other changes aren't overwritten).
     const { state } = await store.get('state');

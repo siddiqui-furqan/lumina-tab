@@ -173,8 +173,9 @@ test('multi-tab coordination prevents double rotation and handles restart/paused
 
 test('legacy wallpaper scenes and migration stay intact without overwriting user choices', () => {
   const appJs = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
+  const catalogJs = fs.readFileSync(path.join(ROOT, 'js', 'wallpaper-catalog.js'), 'utf8');
   for (const legacyId of ['builtin', 'dusk', 'glen', 'mist']) {
-    assert.ok(appJs.includes(`${legacyId}:`), `Legacy scene ${legacyId} must remain in LEGACY_BUILTINS`);
+    assert.ok(catalogJs.includes(`${legacyId}:`), `Legacy scene ${legacyId} must remain in LEGACY_BUILTINS`);
   }
   assert.ok(appJs.includes('LEGACY_BUILTINS'));
   assert.ok(appJs.includes('LUMINA_BUILTINS'));
@@ -219,10 +220,11 @@ test('search engine wheel cycling wraps dynamically over configured ENGINES', ()
 
 test('pre-boot slideshow resolution runs before first applyWallpaper and uses themed glass selects', () => {
   const appJs = fs.readFileSync(path.join(ROOT, 'js', 'app.js'), 'utf8');
+  const catalogJs = fs.readFileSync(path.join(ROOT, 'js', 'wallpaper-catalog.js'), 'utf8');
   const preBootIdx = appJs.indexOf('runSlideshowOnOpen({ preBoot: true })');
   const firstApplyIdx = appJs.indexOf('applyWallpaper();', preBootIdx - 400);
   assert.ok(preBootIdx > 0 && firstApplyIdx > preBootIdx, 'Slideshow must resolve before first applyWallpaper()');
   assert.ok(appJs.includes('function createGlassSelect('), 'Must provide Lumina-native glass select component');
-  assert.ok(appJs.includes("'lumina-tatra':"), 'Legacy lumina-tatra must stay in LEGACY_BUILTINS');
+  assert.ok(catalogJs.includes("'lumina-tatra':"), 'Legacy lumina-tatra must stay in LEGACY_BUILTINS');
   assert.ok(DEFAULT_WALLPAPER_IDS.includes('lumina-alps'), 'Cloudline Alps must be in default Lumina Horizon collection');
 });

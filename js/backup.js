@@ -188,12 +188,12 @@ function stripSensitiveState(rawState) {
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const isValidApp = (a) => isObj(a) && typeof a.id === 'string' && typeof a.url === 'string';
 const isValidWidget = (w) => isObj(w) && typeof w.id === 'string' && typeof w.type === 'string';
-const isValidIconKey = (k, v) => /^icon:[\w-]{1,60}$/.test(k) && typeof v === 'string' && v.startsWith('data:image/') && v.length < 3e6;
+const isValidIconKey = (k, v) => /^(?:icon|iconorig):[\w-]{1,60}$/.test(k) && typeof v === 'string' && v.startsWith('data:image/') && v.length < 5e6;
 
 function validateBackupState(rawState) {
   if (!isObj(rawState)) throw new Error('Backup data is missing valid state');
   const st = stripSensitiveState(rawState);
-  if (!Array.isArray(st.profiles) || !st.profiles.length || st.profiles.length > 20) {
+  if (!Array.isArray(st.profiles) || !st.profiles.length || st.profiles.length > 200) {
     throw new Error('Backup data is missing valid profiles');
   }
   for (const p of st.profiles) {
@@ -263,11 +263,12 @@ export async function createBackupArchive({ store, listWallpapers, appVersion = 
       data.state = stripSensitiveState(v);
       continue;
     }
-    if (k.startsWith('icon:') && typeof v === 'string' && v.startsWith('data:')) {
+    if ((k.startsWith('icon:') || k.startsWith('iconorig:')) && typeof v === 'string' && v.startsWith('data:')) {
       const parsed = dataUrlToBytes(v);
       if (parsed) {
-        const id = k.slice(5).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const path = `assets/icons/${id}.${extForMime(parsed.mime)}`;
+        const isOrig = k.startsWith('iconorig:');
+        const id = k.slice(isOrig ? 9 : 5).replace(/[^a-zA-Z0-9_-]/g, '_');
+        const path = `assets/icons/${isOrig ? 'orig_' : ''}${id}.${extForMime(parsed.mime)}`;
         iconAssets.push({ storageKey: k, path, mime: parsed.mime, size: parsed.bytes.length });
         entries.push({ name: path, bytes: parsed.bytes, compress: false });
         continue;
@@ -316,6 +317,8 @@ export async function createBackupArchive({ store, listWallpapers, appVersion = 
       clockTop: w.clockTop ?? null,
       clockFade: w.clockFade ?? null,
       framing: w.framing || null,
+      preset: w.preset || null,
+      hasRawDepth: !!w.hasRawDepth,
       bg: { path: bgPath, mime: bgData.mime, size: bgData.bytes.length },
       fg: fgMeta,
       thumb: thumbMeta,
@@ -400,7 +403,7 @@ export async function parseBackupFile(file) {
       } else if (k === 'notes') {
         const cleanNotes = normalizeNotesEntry(v);
         if (cleanNotes) storageData.notes = cleanNotes;
-      } else if (k.startsWith('icon:')) {
+      } else if (k.startsWith('icon:') || k.startsWith('iconorig:')) {
         if (isValidIconKey(k, v)) storageData[k] = v;
       } else if (ALLOWED_LEGACY_PREFIX_RE.test(k)) {
         storageData[k] = v;
@@ -410,7 +413,7 @@ export async function parseBackupFile(file) {
 
     const iconAssets = manifest.assets?.icons || [];
     for (const ic of iconAssets) {
-      if (!ic?.storageKey || !/^icon:[\w-]{1,60}$/.test(ic.storageKey)) throw new Error('Invalid icon asset key in manifest');
+      if (!ic?.storageKey || !/^(?:icon|iconorig):[\w-]{1,60}$/.test(ic.storageKey)) throw new Error('Invalid icon asset key in manifest');
       const bytes = assertAssetFile(files, ic, ic.storageKey);
       storageData[ic.storageKey] = bytesToDataUrl(bytes, ic.mime || 'image/png');
     }
@@ -435,6 +438,8 @@ export async function parseBackupFile(file) {
         ...(w.clockTop != null ? { clockTop: w.clockTop } : {}),
         ...(w.clockFade != null ? { clockFade: w.clockFade } : {}),
         ...(w.framing ? { framing: w.framing } : {}),
+        ...(w.preset ? { preset: w.preset } : {}),
+        ...(w.hasRawDepth ? { hasRawDepth: true } : {}),
         bg: new Blob([bgBytes], { type: w.bg.mime || 'image/jpeg' }),
         fg: fgBytes ? new Blob([fgBytes], { type: w.fg.mime || 'image/webp' }) : null,
         thumb: thumbBytes ? new Blob([thumbBytes], { type: w.thumb.mime || 'image/jpeg' }) : new Blob([bgBytes], { type: w.bg.mime || 'image/jpeg' }),

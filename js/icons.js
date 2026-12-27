@@ -23,6 +23,67 @@ const hasChrome = typeof chrome !== 'undefined' && chrome.runtime && chrome.runt
 // Bump when the lookup order or matching rules change so older cached icons get re-checked.
 export const ICON_PIPELINE = 7;
 
+export const DEFAULT_ICON_FIT = Object.freeze({
+  mode: 'contain',   // 'contain' | 'cover'
+  autoFit: true,     // detect & trim excess transparent padding automatically
+  scale: 100,        // 50–250%
+  x: 0,              // -50 to 50 (% offset)
+  y: 0,              // -50 to 50 (% offset)
+});
+
+export function normalizeIconFit(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const mode = r.mode === 'cover' ? 'cover' : 'contain';
+  const clamp = (v, lo, hi, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+  };
+  return {
+    mode,
+    autoFit: r.autoFit !== false,
+    scale: Math.round(clamp(r.scale, 50, 250, 100)),
+    x: Math.round(clamp(r.x, -50, 50, 0)),
+    y: Math.round(clamp(r.y, -50, 50, 0)),
+  };
+}
+
+/**
+ * Pure bounding-box detector for unnecessary transparent padding in an RGBA image buffer.
+ * Returns { x, y, w, h, trimRatio, trimmed } where coordinates are in pixels of (width x height).
+ */
+export function detectContentBoundsFromRgba(data, width, height, alphaThreshold = 16) {
+  if (!data || width < 1 || height < 1) {
+    return { x: 0, y: 0, w: width || 1, h: height || 1, trimRatio: 0, trimmed: false };
+  }
+  let minX = width, minY = height, maxX = -1, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      if (data[row + x * 4 + 3] > alphaThreshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) {
+    return { x: 0, y: 0, w: width, h: height, trimRatio: 0, trimmed: false };
+  }
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  const fullArea = width * height;
+  const trimRatio = Math.max(0, 1 - (w * h) / fullArea);
+  return {
+    x: minX,
+    y: minY,
+    w,
+    h,
+    trimRatio: Math.round(trimRatio * 1000) / 1000,
+    trimmed: trimRatio >= 0.08,
+  };
+}
+
 export const SOURCE_LABEL = {
   brandfetch: 'Brandfetch',
   maskable: 'Site app icon',
@@ -235,6 +296,8 @@ export async function scanPage(pageUrl) {
       manifestUrl = href;
     } else if (/(^|\s)icon(\s|$)/.test(rel) && (size >= 96 || isSvg)) {
       result.candidates.push({ url: href, size: size || 512, kind: 'site' });
+    } else if (/(^|\s)icon(\s|$)/.test(rel) && size >= 32) {
+      result.candidates.push({ url: href, size, kind: 'site-small' });
     }
   }
 
@@ -341,11 +404,11 @@ export async function appStoreIconUrl(pageUrl, name) {
 }
 
 function rankCandidates(cands) {
-  const order = { maskable: 0, touch: 1, site: 2 };
+  const order = { maskable: 0, touch: 1, site: 2, 'site-small': 3 };
   const seen = new Set();
   return cands
     .filter((c) => c.url && !seen.has(c.url) && seen.add(c.url))
-    .sort((a, b) => (order[a.kind] - order[b.kind]) || (b.size - a.size));
+    .sort((a, b) => ((order[a.kind] ?? 9) - (order[b.kind] ?? 9)) || (b.size - a.size));
 }
 
 /* ---------- rendering ---------- */
@@ -385,11 +448,61 @@ function roundRectPath(g, x, y, w, h, r) {
   g.closePath();
 }
 
+function measureContentBounds(img) {
+  const iw = img.naturalWidth || SIZE;
+  const ih = img.naturalHeight || SIZE;
+  const sampleW = Math.min(128, Math.max(16, iw));
+  const sampleH = Math.min(128, Math.max(16, ih));
+  const c = document.createElement('canvas');
+  c.width = sampleW;
+  c.height = sampleH;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, sampleW, sampleH);
+  const d = g.getImageData(0, 0, sampleW, sampleH).data;
+  const box = detectContentBoundsFromRgba(d, sampleW, sampleH, 18);
+  const sx = iw / sampleW;
+  const sy = ih / sampleH;
+  // Add a tiny 2% safety margin so crisp rounded outlines and thin strokes are never clipped.
+  const padX = box.w * sx * 0.02;
+  const padY = box.h * sy * 0.02;
+  const x = Math.max(0, box.x * sx - padX);
+  const y = Math.max(0, box.y * sy - padY);
+  const w = Math.min(iw - x, box.w * sx + padX * 2);
+  const h = Math.min(ih - y, box.h * sy + padY * 2);
+  return {
+    x,
+    y,
+    w: Math.max(1, w),
+    h: Math.max(1, h),
+    trimRatio: box.trimRatio,
+    trimmed: box.trimmed,
+  };
+}
+
+function drawTileBackground(g, info) {
+  const [r, gg, b] = info.avg;
+  let top, bottom;
+  if (info.lum > 0.72) {
+    top = '#2b2f36'; bottom = '#16181c';             // light logo → dark tile
+  } else if (info.sat > 0.35) {
+    const tint = (v, k) => Math.round(v + (255 - v) * k);
+    top = `rgb(${tint(r, 0.93)},${tint(gg, 0.93)},${tint(b, 0.93)})`;
+    bottom = `rgb(${tint(r, 0.86)},${tint(gg, 0.86)},${tint(b, 0.86)})`; // colourful logo → soft tinted white
+  } else {
+    top = '#ffffff'; bottom = '#eceef1';             // dark/mono logo → white tile
+  }
+  const grad = g.createLinearGradient(0, 0, 0, SIZE);
+  grad.addColorStop(0, top);
+  grad.addColorStop(1, bottom);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, SIZE, SIZE);
+}
+
 /**
  * Turn any image into an opaque square app icon (returned as a PNG data URL).
- * `kind` hints how much padding a transparent logo needs.
+ * Automatically trims excess transparent padding so logos sit crisply inside the dock tile.
  */
-export function renderTile(img, kind = 'site', { keep = false } = {}) {
+export function renderTile(img, kind = 'site', { keep = false, fit = null } = {}) {
   const c = document.createElement('canvas');
   c.width = c.height = SIZE;
   const g = c.getContext('2d');
@@ -397,38 +510,60 @@ export function renderTile(img, kind = 'site', { keep = false } = {}) {
   const info = analyse(img);
   const size = imgSize(img);
   const opaque = info.transparentRatio < 0.02 && info.cornersClear === 0;
+  const iw = img.naturalWidth || SIZE;
+  const ih = img.naturalHeight || SIZE;
+
+  if (fit) {
+    const f = normalizeIconFit(fit);
+    const bounds = f.autoFit && !opaque ? measureContentBounds(img) : { x: 0, y: 0, w: iw, h: ih, trimmed: false };
+    const sw = bounds.w;
+    const sh = bounds.h;
+    if (f.mode === 'cover') {
+      if (!opaque) drawTileBackground(g, info);
+      const base = Math.max(SIZE / sw, SIZE / sh);
+      const scale = base * (f.scale / 100);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      const ox = (f.x / 100) * SIZE;
+      const oy = (f.y / 100) * SIZE;
+      g.drawImage(img, bounds.x, bounds.y, sw, sh, (SIZE - dw) / 2 + ox, (SIZE - dh) / 2 + oy, dw, dh);
+    } else {
+      if (!opaque) drawTileBackground(g, info);
+      else {
+        g.fillStyle = `rgb(${Math.round(info.avg[0])},${Math.round(info.avg[1])},${Math.round(info.avg[2])})`;
+        g.fillRect(0, 0, SIZE, SIZE);
+      }
+      const pad = opaque ? 1 : 0.78;
+      const base = Math.min((SIZE * pad) / sw, (SIZE * pad) / sh);
+      const scale = base * (f.scale / 100);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      const ox = (f.x / 100) * SIZE;
+      const oy = (f.y / 100) * SIZE;
+      g.drawImage(img, bounds.x, bounds.y, sw, sh, (SIZE - dw) / 2 + ox, (SIZE - dh) / 2 + oy, dw, dh);
+    }
+    if (!keep && img._objectUrl) URL.revokeObjectURL(img._objectUrl);
+    return c.toDataURL('image/png');
+  }
 
   if (opaque && size >= 96 && kind !== 'favicon') {
     // Already a proper app icon: fill the square (cover-crop if not square).
-    const w = img.naturalWidth || SIZE, h = img.naturalHeight || SIZE;
-    const s = Math.max(SIZE / w, SIZE / h);
-    g.drawImage(img, (SIZE - w * s) / 2, (SIZE - h * s) / 2, w * s, h * s);
+    const s = Math.max(SIZE / iw, SIZE / ih);
+    g.drawImage(img, (SIZE - iw * s) / 2, (SIZE - ih * s) / 2, iw * s, ih * s);
   } else {
-    // Transparent or tiny: put the logo on a solid tile.
-    const [r, gg, b] = info.avg;
-    let top, bottom;
-    if (info.lum > 0.72) {
-      top = '#2b2f36'; bottom = '#16181c';             // light logo → dark tile
-    } else if (info.sat > 0.35) {
-      const tint = (v, k) => Math.round(v + (255 - v) * k);
-      top = `rgb(${tint(r, 0.93)},${tint(gg, 0.93)},${tint(b, 0.93)})`;
-      bottom = `rgb(${tint(r, 0.86)},${tint(gg, 0.86)},${tint(b, 0.86)})`; // colourful logo → soft tinted white
-    } else {
-      top = '#ffffff'; bottom = '#eceef1';             // dark/mono logo → white tile
-    }
-    const grad = g.createLinearGradient(0, 0, 0, SIZE);
-    grad.addColorStop(0, top);
-    grad.addColorStop(1, bottom);
-    g.fillStyle = grad;
-    g.fillRect(0, 0, SIZE, SIZE);
-
-    const share = kind === 'favicon' || size < 64 ? 0.5 : 0.62;
-    const w = img.naturalWidth || SIZE, h = img.naturalHeight || SIZE;
-    const s = Math.min((SIZE * share) / w, (SIZE * share) / h);
+    drawTileBackground(g, info);
+    // Trim excess transparent margin on logos so marks fill their frame cleanly.
+    const bounds = measureContentBounds(img);
+    const sw = bounds.trimmed ? bounds.w : iw;
+    const sh = bounds.trimmed ? bounds.h : ih;
+    const sx = bounds.trimmed ? bounds.x : 0;
+    const sy = bounds.trimmed ? bounds.y : 0;
+    const share = kind === 'favicon' || size < 64 ? (bounds.trimmed ? 0.66 : 0.56) : (bounds.trimmed ? 0.72 : 0.66);
+    const s = Math.min((SIZE * share) / sw, (SIZE * share) / sh);
     // Tiny favicons: scale by whole numbers where possible so they stay crisp.
     const scale = size <= 32 ? Math.max(1, Math.floor(s)) : s;
     if (size <= 32) g.imageSmoothingEnabled = scale !== Math.floor(scale);
-    g.drawImage(img, (SIZE - w * scale) / 2, (SIZE - h * scale) / 2, w * scale, h * scale);
+    g.drawImage(img, sx, sy, sw, sh, (SIZE - sw * scale) / 2, (SIZE - sh * scale) / 2, sw * scale, sh * scale);
   }
   if (!keep && img._objectUrl) URL.revokeObjectURL(img._objectUrl);
   return c.toDataURL('image/png');
@@ -574,6 +709,11 @@ export async function resolveLocalIcon(pageUrl, { page = null, name = '', afterO
   }
 
   // 5. Verified website favicon (mail.google.com's s2/favicons redirects to accounts.google.com's generic G).
+  // Prefer any site-declared 32–95px icon before falling back to Google's favicon proxy.
+  for (const c of ranked.filter((x) => x.kind === 'site-small')) {
+    const res = await tryLoad(c.url, 'site', 32);
+    if (res) return res;
+  }
   if (domain === 'mail.google.com' || domain === 'gmail.com') {
     const gmailFav = await tryLoad('https://ssl.gstatic.com/ui/v1/icons/mail/rfr/gmail.ico', 'favicon', 16);
     if (gmailFav) return gmailFav;
@@ -583,17 +723,60 @@ export async function resolveLocalIcon(pageUrl, { page = null, name = '', afterO
   if (hasChrome) {
     const u = new URL(chrome.runtime.getURL('/_favicon/'));
     u.searchParams.set('pageUrl', pageUrl);
-    u.searchParams.set('size', '64');
+    u.searchParams.set('size', '128');
     const res = await tryLoad(u.href, 'favicon', 1);
     if (res) return res;
   }
   return { kind: 'data', dataUrl: letterTile(name || prettyName(pageUrl)), source: 'letter' };
 }
 
-/** Custom icon from a pasted image link. */
-export async function iconFromImageUrl(url) {
-  const img = await loadImage(normalizeUrl(url));
-  return { kind: 'data', dataUrl: renderTile(img, 'custom'), source: 'custom' };
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(new Error('Could not read image'));
+    fr.readAsDataURL(blob);
+  });
+}
+
+function decodeDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not decode image'));
+    img.src = dataUrl;
+  });
+}
+
+/** Re-render a square tile from an untouched original image data URL using non-destructive fit settings. */
+export async function renderFittedIcon(originalDataUrl, fit = DEFAULT_ICON_FIT) {
+  const img = await decodeDataUrl(originalDataUrl);
+  const f = normalizeIconFit(fit);
+  const bounds = measureContentBounds(img);
+  return {
+    dataUrl: renderTile(img, 'custom', { keep: true, fit: f }),
+    trimRatio: bounds.trimRatio,
+    trimmed: bounds.trimmed,
+    fit: f,
+  };
+}
+
+/** Custom icon from a pasted image link (keeps untouched original for non-destructive refitting). */
+export async function iconFromImageUrl(url, fit = DEFAULT_ICON_FIT) {
+  const r = await fetchT(normalizeUrl(url));
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const type = (r.headers.get('content-type') || '').toLowerCase();
+  if (type.includes('text/html') || type.includes('json')) throw new Error('Not an image');
+  let blob;
+  if (type.includes('svg') || /\.svg(\?|#|$)/i.test(url)) {
+    blob = new Blob([sanitizeSvg(await r.text())], { type: 'image/svg+xml' });
+  } else {
+    blob = await r.blob();
+  }
+  if (blob.size < 60) throw new Error('Empty image');
+  const originalDataUrl = await blobToDataUrl(blob);
+  const rendered = await renderFittedIcon(originalDataUrl, fit);
+  return { kind: 'data', dataUrl: rendered.dataUrl, originalDataUrl, fit: rendered.fit, trimmed: rendered.trimmed, trimRatio: rendered.trimRatio, source: 'custom' };
 }
 
 /** A full-size picture from a link, as a blob (for wallpapers). Same checks as icons. */
@@ -607,9 +790,14 @@ export async function imageBlobFromUrl(url) {
   return blob;
 }
 
-/** Custom icon from an uploaded file. */
-export async function iconFromFile(file) {
+/** Custom icon from an uploaded file (keeps untouched original for non-destructive refitting). */
+export async function iconFromFile(file, fit = DEFAULT_ICON_FIT) {
   if (!file || !file.type.startsWith('image/')) throw new Error('Pick an image file');
-  const img = await decodeBlob(file);
-  return { kind: 'data', dataUrl: renderTile(img, 'custom'), source: 'custom' };
+  let blob = file;
+  if (file.type.includes('svg')) {
+    blob = new Blob([sanitizeSvg(await file.text())], { type: 'image/svg+xml' });
+  }
+  const originalDataUrl = await blobToDataUrl(blob);
+  const rendered = await renderFittedIcon(originalDataUrl, fit);
+  return { kind: 'data', dataUrl: rendered.dataUrl, originalDataUrl, fit: rendered.fit, trimmed: rendered.trimmed, trimRatio: rendered.trimRatio, source: 'custom' };
 }

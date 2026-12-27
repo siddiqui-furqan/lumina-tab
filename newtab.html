@@ -81,7 +81,7 @@
           <button class="tile util" id="settingsBtn" title="Settings" aria-label="Settings">
             <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.6 7.6 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.6 7.6 0 0 0 2.6-1.5l2.4 1 2-3.4z" stroke-linejoin="round"/></g></svg>
           </button>
-          <button class="tile util" id="addBtn" title="Add an app" aria-label="Add an app">
+          <button class="tile util" id="addBtn" title="Add Apps &amp; Widgets" aria-label="Add Apps &amp; Widgets">
             <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
           </button>
         </div>
@@ -125,6 +125,21 @@
         <div class="icon-row">
           <label class="btn ghost file-btn">Upload image<input id="iconFile" type="file" accept="image/*" hidden></label>
           <button type="button" class="btn ghost" id="iconAutoBtn">Find automatically</button>
+        </div>
+        <div class="icon-fit-panel" id="iconFitPanel" hidden>
+          <div class="icon-fit-head">
+            <span class="icon-fit-title">Icon fitting</span>
+            <button type="button" class="btn sm ghost" id="iconFitReset">Reset fit</button>
+          </div>
+          <label class="lum-check-row"><input type="checkbox" class="lum-check" id="iconAutoFit" checked><span>Auto-fit transparent padding</span></label>
+          <div class="s-seg icon-fit-mode" id="iconFitMode" role="radiogroup" aria-label="Icon fit mode">
+            <button type="button" role="radio" data-mode="contain" aria-checked="true">Contain</button>
+            <button type="button" role="radio" data-mode="cover" aria-checked="false">Cover</button>
+          </div>
+          <div class="icon-fit-slider"><span>Scale</span><input type="range" id="iconFitScale" min="50" max="250" step="2" value="100" aria-label="Icon scale"><output id="iconFitScaleOut">100%</output></div>
+          <div class="icon-fit-slider"><span>Horizontal</span><input type="range" id="iconFitX" min="-50" max="50" step="1" value="0" aria-label="Icon horizontal position"><output id="iconFitXOut">0%</output></div>
+          <div class="icon-fit-slider"><span>Vertical</span><input type="range" id="iconFitY" min="-50" max="50" step="1" value="0" aria-label="Icon vertical position"><output id="iconFitYOut">0%</output></div>
+          <p class="icon-fit-note" id="iconFitNote">Original upload is preserved non-destructively.</p>
         </div>
       </details>
       <p class="form-error" id="appError" hidden></p>
@@ -174,9 +189,12 @@
       </button>
     </div>
     <div class="as-pane" data-pane="apps">
-      <div class="as-row">
-        <div class="as-title" id="popTitle">Popular apps</div>
-        <div class="s-seg as-chips" id="popSets"></div>
+      <div class="as-row as-apps-head">
+        <div class="as-title-row">
+          <div class="as-title" id="popTitle">Adding Apps</div>
+          <button type="button" class="btn sm ghost as-custom-shortcut" id="asCustomShortcut" title="Jump to add a custom website link">+ Custom app</button>
+        </div>
+        <div class="as-cats" id="popSets" role="tablist" aria-label="App categories"></div>
       </div>
       <div class="pop-grid" id="popGrid"></div>
       <p class="as-empty" id="popEmpty" hidden>No matching apps. You can still add any website below.</p>
@@ -207,6 +225,46 @@
       <p class="as-sub">Drag a widget by its top bar to move it, and right-click it for its settings.</p>
       <div class="widget-cards" id="widgetCards"></div>
       <p class="as-empty" id="widgetEmpty" hidden>No matching widgets found.</p>
+    </div>
+  </dialog>
+
+  <!-- Unified Wallpaper Editor (built-in and custom wallpapers) -->
+  <dialog class="wall-editor" id="wallEditorDialog" aria-labelledby="weTitle">
+    <div class="we-head">
+      <div>
+        <h2 id="weTitle">Customize wallpaper</h2>
+        <p class="we-sub" id="weSub">Adjust supported appearance settings with live preview.</p>
+      </div>
+      <button type="button" class="sp-close" id="weClose" aria-label="Close wallpaper editor">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="we-body">
+      <div class="we-preview-col">
+        <div class="we-stage" id="weStage">
+          <img class="we-bg" id="weBgImg" alt="" draggable="false">
+          <video class="we-bg" id="weVideo" muted loop playsinline autoplay disablepictureinpicture tabindex="-1" aria-hidden="true" hidden></video>
+          <div class="we-time" id="weTime">
+            <div class="we-date" id="weDate">Sunday 27 December</div>
+            <div class="we-clock" id="weClock">8:47</div>
+          </div>
+          <img class="we-fg" id="weFgImg" alt="" draggable="false" hidden>
+          <span class="we-cap-pill" id="weCapPill"></span>
+        </div>
+        <div class="we-caps-note" id="weCapsNote"></div>
+        <div class="we-picker-row">
+          <span class="we-label">Wallpaper</span>
+          <div class="we-wall-select" id="weWallSelect"></div>
+        </div>
+      </div>
+      <div class="we-controls" id="weControls"></div>
+    </div>
+    <div class="we-foot">
+      <button type="button" class="btn ghost sm" id="weResetDefaults">Reset to wallpaper default</button>
+      <button type="button" class="btn ghost sm" id="weOpenFraming" hidden>Edit framing</button>
+      <span class="grow"></span>
+      <button type="button" class="btn ghost sm" id="weCancel">Cancel</button>
+      <button type="button" class="btn primary sm" id="weSave">Save changes</button>
     </div>
   </dialog>
 
