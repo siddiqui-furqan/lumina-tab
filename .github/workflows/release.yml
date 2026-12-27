@@ -75,8 +75,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="$GITHUB_REF_NAME"
+          NOTES_FILE="RELEASE_NOTES_${TAG}.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.zip --clobber
+            gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber
+          elif [ -f "$NOTES_FILE" ]; then
+            gh release create "$TAG" dist/*.zip dist/*.zip.sha256 --title "Lumina Tab $TAG" --notes-file "$NOTES_FILE" --latest
           else
-            gh release create "$TAG" dist/*.zip --title "Lumina Tab $TAG" --generate-notes
+            gh release create "$TAG" dist/*.zip dist/*.zip.sha256 --title "Lumina Tab $TAG" --generate-notes --latest
           fi

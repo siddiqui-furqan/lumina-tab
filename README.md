@@ -9,14 +9,14 @@
 <p><strong>A calm, local-first new tab with adaptive clocks, layered scenes, live video loops, and modes that fit how you work.</strong></p>
 
 <p>
-  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.2.0"><img src="https://img.shields.io/github/v/release/siddiqui-furqan/lumina-tab?label=version&color=6366f1" alt="Lumina Tab v1.2.0"></a>
+  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.3.0"><img src="https://img.shields.io/github/v/release/siddiqui-furqan/lumina-tab?label=version&color=6366f1" alt="Lumina Tab v1.3.0"></a>
   <img src="https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white" alt="Chrome Manifest V3">
   <img src="https://img.shields.io/badge/storage-local--first-10b981" alt="Local-first">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="MIT License"></a>
 </p>
 
 <p>
-  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/latest/download/Lumina-Tab-v1.2.0.zip"><img src="https://img.shields.io/badge/Download%20v1.2.0-ZIP-6366f1?style=for-the-badge&logo=googlechrome&logoColor=white" height="40" alt="Download Lumina Tab v1.2.0"></a>
+  <a href="https://github.com/siddiqui-furqan/lumina-tab/releases/latest/download/Lumina-Tab-v1.3.0.zip"><img src="https://img.shields.io/badge/Download%20v1.3.0-ZIP-6366f1?style=for-the-badge&logo=googlechrome&logoColor=white" height="40" alt="Download Lumina Tab v1.3.0"></a>
 </p>
 
 <br>
@@ -112,7 +112,7 @@ Browse and search all 38 built-in scenes alongside your own uploads, manage coll
 
 Lumina Tab is distributed as an unpacked **Manifest V3** extension (compatible with Chrome, Edge, Brave, Arc, Opera, and Vivaldi).
 
-1. Download **[`Lumina-Tab-v1.2.0.zip`](https://github.com/siddiqui-furqan/lumina-tab/releases/latest/download/Lumina-Tab-v1.2.0.zip)** from the [v1.2.0 release](https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.2.0).
+1. Download **[`Lumina-Tab-v1.3.0.zip`](https://github.com/siddiqui-furqan/lumina-tab/releases/latest/download/Lumina-Tab-v1.3.0.zip)** from the [v1.3.0 release](https://github.com/siddiqui-furqan/lumina-tab/releases/tag/v1.3.0).
 2. Extract the ZIP to a permanent folder on your computer (so `manifest.json` sits directly inside that folder).
 3. Open `chrome://extensions` and turn on **Developer mode**.
 4. Click **Load unpacked** and select the extracted folder.
